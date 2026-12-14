@@ -252,6 +252,7 @@ button.quiet:hover { background: var(--plaster); }
 .facts dd.bad { color: var(--bad); }
 .inv-charts { display: grid; grid-template-columns: 3fr 2fr; gap: 32px; min-width: 0; }
 .inv-charts figure { margin: 0; min-width: 0; }
+.inv-charts figure.wide { grid-column: 1 / -1; }
 .inv-charts figcaption { font-weight: 600; margin-bottom: 8px; }
 
 .inv-main { min-width: 0; }

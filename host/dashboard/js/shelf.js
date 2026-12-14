@@ -2,7 +2,7 @@
  * chain) and the investigation sheet for the selected record.
  * SPDX-License-Identifier: Apache-2.0 */
 import { $, h, hashFrag, groupHex, minus, reducedMotion } from './util.js';
-import { pickRecord, recordKey, phaseLabel } from './records.js';
+import { pickRecord, recordKey, phaseLabel, pre10Series } from './records.js';
 import { renderBlock, BLOCK } from './resin.js';
 import { renderStillFrame, zeroIndex } from './scene.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
@@ -201,6 +201,11 @@ export class Investigation {
       xTicks: [[-5, '−5 s'], [-4, '−4'], [-3, '−3'], [-2, '−2'], [-1, '−1'], [0, '0']],
       vlines: [{ x: 0 }],
     });
+    this.slow = mk('pre10-speed', {
+      title: 'Speed, km/h', name: 'Speed', color: '#2F5BD3', fmt: (v) => `${v.toFixed(1)} km/h`,
+      y: (ys) => [0, Math.max(40, Math.ceil(Math.max(...ys, 1) / 20) * 20)],
+      vlines: [{ x: 0, label: 'Time zero' }],
+    });
     this.dv = mk('dv', {
       title: 'Delta-V, km/h (negative means slowing)', name: 'Delta-V', color: '#B8650F', fmt: (v) => `${minus(v.toFixed(1))} km/h`,
       y: (ys) => [Math.min(-30, Math.floor((Math.min(...ys) - 4) / 10) * 10), 2],
@@ -208,8 +213,9 @@ export class Investigation {
       refs: [{ y: -8, label: 'Trigger, 8 km/h' }, { y: -25, label: 'Lock, 25 km/h' }],
     });
     this.preGroup = new ChartGroup([this.speed, this.steer], { fmtX: (x) => `${x <= 0 ? minus(x.toFixed(2)) : '+' + x.toFixed(2)} s from time zero` });
+    this.slowGroup = new ChartGroup([this.slow], { fmtX: (x) => `${x <= 0 ? minus(x.toFixed(2)) : '+' + x.toFixed(2)} s from time zero` });
     this.dvGroup = new ChartGroup([this.dv], { fmtX: (x) => `${x} ms after time zero` });
-    window.addEventListener('resize', () => { if (this.rec) { this.preGroup.draw(); this.dvGroup.draw(); } });
+    window.addEventListener('resize', () => { if (this.rec) { this.preGroup.draw(); this.slowGroup.draw(); this.dvGroup.draw(); } });
   }
 
   show(r) {
@@ -240,6 +246,8 @@ export class Investigation {
       add('Steering at time zero', `${minus(p.steering_deg[z].toFixed(1))}° ${p.steering_deg[z] > 0.4 ? 'left' : p.steering_deg[z] < -0.4 ? 'right' : ''}`.trim());
       add('Driver belt', p.belt_driver[z] ? 'Buckled' : 'Unbuckled');
     }
+    const slowN = r.pre10 && r.pre10.n;
+    add('10 Hz window', slowN ? `${slowN} samples` : 'Not in this record');
     add('Airbag', r.airbag ? 'Deployed' : 'Not deployed');
     add('Record lock', r.locked ? 'Locked, can’t be overwritten' : 'Not locked');
     add('Ignition cycle', String(r.ignition_cycle ?? ''));
@@ -277,11 +285,24 @@ export class Investigation {
       this.dv.set({ xs, ys: r.dv_kmh, x: [0, 250] });
       fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), minus(v.toFixed(2))]));
     }
+    const slow = pre10Series(r);
+    this.slowSeries = slow;
+    $('pre10-group').hidden = !slow;
+    if (slow) {
+      this.slow.o.xTicks = slow.ticks.map((t, i) => [t, t === 0 ? '0' : minus(t.toFixed(0)) + (i === 0 ? ' s' : '')]);
+      this.slow.set({ xs: slow.xs, ys: slow.ys, bands: runs(slow.xs, slow.brake, 0.1), x: slow.x });
+      this.slowGroup.extras = (x) => {
+        const i = this.slow.nearest(x);
+        return [slow.brake[i] ? 'Brake on' : 'Brake off'];
+      };
+      fillTable($('pre10-table'), ['Seconds from time zero', 'Speed, km/h', 'Brake'],
+        slow.rows.map((row) => [minus(row.t.toFixed(2)), row.speed.toFixed(1), row.brake ? 'On' : 'Off']));
+    }
   }
 
   /** Point the charts at a fact's source: "pre.speed_kmh[485]", "dv_kmh[10]", "max_dv_kmh". */
   highlight(source) {
-    for (const c of [this.speed, this.steer, this.dv]) c.hi = null;
+    for (const c of [this.speed, this.steer, this.slow, this.dv]) c.hi = null;
     const r = this.rec;
     if (source && r) {
       const t = (i) => (r.pre.t_ms[i] - r.time_zero_ms) / 1000;
@@ -298,8 +319,11 @@ export class Investigation {
         this.dv.hi = { x0: 0, x1: 250 };
       } else if (/pre\.n|pre\.t_ms/.test(source) && r.pre) {
         this.speed.hi = { x0: -5, x1: 0.15 };
+      } else if (/pre10/.test(source) && this.slowSeries) {
+        const xs = this.slowSeries.xs;
+        this.slow.hi = { x0: xs[0], x1: xs[xs.length - 1] };
       }
     }
-    this.preGroup.draw(); this.dvGroup.draw();
+    this.preGroup.draw(); this.slowGroup.draw(); this.dvGroup.draw();
   }
 }
