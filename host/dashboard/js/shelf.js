@@ -10,7 +10,7 @@ import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
 const ZERO = '0'.repeat(64);
 
 /* The recorder seals each crash twice: phase 1 at the trigger (so a power cut
- * during the pulse still leaves evidence) and phase 2 after the 250 ms pulse,
+ * during the pulse still leaves evidence) and phase 2 once the 250 ms delta-V window is recorded,
  * chained to phase 1. Each file is its own block; records.js picks between them.
  * crashFor gives the newest file of a crash, flagged when phase 2 hasn't landed. */
 export function crashFor(records, seq) {
@@ -286,7 +286,7 @@ export class Investigation {
       add('Steering at time zero', isNum(st) ? `${minus(st.toFixed(1))}° ${st > 0.4 ? 'left' : st < -0.4 ? 'right' : ''}`.trim() : 'Not recorded');
       add('Driver belt', p.belt_driver?.[z] ? 'Buckled' : 'Unbuckled');
     }
-    if (r.phase) add('Sealed', r.phase === 'pre' ? 'At the trigger (phase 1)' : 'After the 250 ms pulse (phase 2)');
+    if (r.phase) add('Sealed', r.phase === 'pre' ? 'At the trigger (phase 1)' : 'Once the 250 ms delta-V window was recorded (phase 2)');
     const slowN = isErased(r) ? 0 : r.pre10 && r.pre10.n;
     add('10 Hz window', isErased(r) ? 'Erased' : slowN ? `${slowN} samples` : 'Not in this record');
     add('Airbag', r.airbag ? 'Threshold reached (simulated)' : 'Below the threshold (simulated)');
@@ -330,6 +330,11 @@ export class Investigation {
     }
     if (r.dv_kmh) {
       const [xs, ys] = finitePoints(r.dv_kmh.map((_, i) => i * 10), r.dv_kmh);
+      // a complete record: label its maximum delta-V at its own point, not the
+      // value at the end of the 250 ms window
+      const peak = r.phase === 'full' && isNum(r.max_dv_kmh) && r.max_dv_time_ms != null;
+      this.dv.o.labelAt = peak ? r.max_dv_time_ms : null;
+      this.dv.o.labelFmt = peak ? (v) => `Max ${minus(v.toFixed(1))}` : null;
       this.dv.set({ xs, ys, x: [0, 250] });
       fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), isNum(v) ? minus(v.toFixed(2)) : '–']));
     }

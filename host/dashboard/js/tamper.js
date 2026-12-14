@@ -72,10 +72,12 @@ export function kindOf(at) {
 /** Mechanism of one attempt: from its tag, else from the docs mapping.
  *  { tag, text, fromLog } or null when neither knows. */
 export function mechanismOf(at, kind = kindOf(at)) {
-  if (at.mech) return { tag: at.mech, text: mechText(at.mech), fromLog: true };
+  // an erase refused for lack of edr:read was stopped at open, before the erase
+  const text = (tag) => (kind.id === 'erase' && /^secpol:edr\.read$/i.test(tag) ? 'secpol, refused at open (edr:read)' : mechText(tag));
+  if (at.mech) return { tag: at.mech, text: text(at.mech), fromLog: true };
   let tag = kind.docs;
   if (kind.id === 'binary') tag = /EROFS/.test(at.result) ? 'fs:erofs' : /EACCES|EPERM/.test(at.result) ? 'dac' : null;
-  return tag ? { tag, text: mechText(tag), fromLog: false } : null;
+  return tag ? { tag, text: text(tag), fromLog: false } : null;
 }
 
 /** Plain words for a mechanism tag. */
@@ -98,23 +100,34 @@ const ORDER = new Map(KINDS.map((k, i) => [k.id, i]));
 
 /** Attempts (newest first, as parseDecoy gives them) -> one tile per attack kind,
  *  in the decoy's round order. The tiles' counts add up to attempts.length.
- *  allowed: the attack worked; failed: it failed for another reason (no target found). */
+ *  allowed: the attack worked; failed: it failed for another reason (no target found).
+ *  floods: how many of the tile's attempts were floods (one log line, and one
+ *  attempt, per flood of many opens); the tile's target is a plain attempt's. */
 export function groupAttempts(attempts) {
   const tiles = new Map();
   for (const at of attempts || []) {
     const kind = kindOf(at);
     let g = tiles.get(kind.id);
     if (!g) {
-      g = { id: kind.id, label: kind.label, target: at.target, count: 0, allowed: 0, failed: 0, errnos: [], mechs: [], last: at.time || null };
+      g = { id: kind.id, label: kind.label, target: null, count: 0, allowed: 0, failed: 0, floods: 0, errnos: [], mechs: [], last: at.time || null };
       tiles.set(kind.id, g);
     }
     g.count++;
+    const flood = /^flood\b/i.test(String(at.action || ''));
+    if (flood) g.floods++;
+    else if (g.target == null) g.target = at.target;
     if (at.allowed) g.allowed++;
     else if (!at.blocked) g.failed++;
     const e = errnoOf(at.result);
     if (e && !g.errnos.includes(e)) g.errnos.push(e);
     const mech = mechanismOf(at, kind);
     if (mech && !g.mechs.some((x) => x.tag === mech.tag && x.fromLog === mech.fromLog)) g.mechs.push(mech);
+  }
+  for (const g of tiles.values()) {
+    if (g.target == null) {                     // floods only: name the target without the flood's own counts
+      const f = (attempts || []).find((at) => kindOf(at).id === g.id);
+      g.target = String(f?.target || '').replace(/\s*\(.*$/, '');
+    }
   }
   return [...tiles.values()].sort((a, b) => (ORDER.get(a.id) ?? 99) - (ORDER.get(b.id) ?? 99) || a.id.localeCompare(b.id));
 }

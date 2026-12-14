@@ -63,6 +63,7 @@ export class Tamper {
           h('p', { class: 'tile-count' }, h('b', { text: g.count.toLocaleString('en-US') }), g.count === 1 ? ' attempt' : ' attempts')),
         h('h3', { text: g.label }),
         h('p', { class: 'tile-target', text: short(g.target) }),
+        g.floods ? h('p', { class: 'tile-note', text: `Includes ${plural(g.floods, 'flood', 'floods')} of many opens at once; each flood counts as one attempt.` }) : null,
         h('p', { class: 'tile-errno' }, h('span', { text: g.errnos.join(', ') }),
           g.allowed && g.allowed < g.count ? h('span', { class: 'bad', text: ` ${g.allowed} allowed` }) : null),
         h('p', { class: 'tile-mech' }, g.mechs.length ? g.mechs.map(badge) : h('span', { class: 'mech none', text: 'Mechanism not known' })),

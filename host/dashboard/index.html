@@ -103,7 +103,7 @@
         <div><dt>Sealed on time (100 ms)</dt><dd id="c-ontime">–</dd></div>
         <div><dt>Late or failed</dt><dd id="c-late">–</dd></div>
         <div><dt>Samples watched</dt><dd id="c-seen">–</dd></div>
-        <div id="c-ticks-wrap" class="wide" hidden><dt>Recorder ticks (100 Hz) on time / late, since it armed</dt><dd id="c-ticks">–</dd></div>
+        <div id="c-ticks-wrap" class="wide" hidden title="Late: the recorder was ready but did not get the CPU within one 10 ms period. Missed: it was still busy with its own work, normally a commit, when the tick came. On a virtual machine both also count pauses of the whole machine."><dt>Recorder ticks (100 Hz) on time / late / missed, since it armed</dt><dd id="c-ticks">–</dd></div>
       </dl>
       <p id="rec-health" class="rec-health"></p>
     </section>

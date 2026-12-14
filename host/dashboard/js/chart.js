@@ -11,7 +11,8 @@ export class LineChart {
   /**
    * o: { name, unit, color, fmt(v), y: [lo, hi] | (vals) => [lo, hi], ticks(lo, hi) => [], showX,
    *      xTicks: [[x, label]], xTicksNarrow, refs: [{y, label}], vlines: [{x, label}], endLabel: bool,
-   *      labelAt: x (put the direct label on this x, not the last sample), tailAfter: x (tint the line past it),
+   *      labelAt: x (put the direct label on this x, not the last sample), labelFmt(v) (the direct label's
+ *      text, default fmt), tailAfter: x (tint the line past it),
    *      surface: the background the chart sits on }
    */
   constructor(host, o) {
@@ -165,7 +166,7 @@ export class LineChart {
       const px = X(xs[last]), py = Y(clamp(ys[last], y0, y1));
       dot(g, px, py, o.color, this.surface);
       g.font = `700 18px ${FONT_NUM}`; g.fillStyle = INK; g.textAlign = 'left'; g.textBaseline = 'middle';
-      const txt = o.fmt(ys[last]);
+      const txt = (o.labelFmt || o.fmt)(ys[last]);
       const tw = g.measureText(txt).width;
       const ly = clamp(py, T + 8, H - B - 8);
       let lx = Math.max(px + 9, w - R + 6);

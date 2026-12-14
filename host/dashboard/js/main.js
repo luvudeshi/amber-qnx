@@ -240,12 +240,17 @@ function recorder(r, m) {
   setText($('c-late'), String(lf));
   $('c-late').className = lf ? 'bad' : '';
   setText($('c-seen'), r.seen.toLocaleString('en-US'));
-  // per-tick deadline accounting (counts only): late includes missed ticks
+  // per-tick deadline accounting (counts only), late and missed apart as in
+  // the README: late = ready but not on the CPU within one period; missed =
+  // still busy with its own work (normally a commit) when the tick came
   const tk = tickCounts(r);
   $('c-ticks-wrap').hidden = !tk;
   if (tk) {
-    setText($('c-ticks'), `${tk.onTime.toLocaleString('en-US')} / ${tk.late.toLocaleString('en-US')}`);
-    $('c-ticks').className = tk.late ? 'bad' : '';
+    const n = (v) => (Number.isFinite(v) ? v : 0);
+    const late = n(r.ticks_late), missed = n(r.ticks_missed);
+    const fmtN = (v) => v.toLocaleString('en-US');
+    setText($('c-ticks'), `${fmtN(Math.max(0, tk.total - late - missed))} / ${fmtN(late)} / ${fmtN(missed)}`);
+    $('c-ticks').className = late ? 'bad' : '';
   }
   const hEl = $('rec-health');
   if (!alive) {

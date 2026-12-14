@@ -138,9 +138,9 @@ ${row('Expected fingerprint', `<input id="expected-key" class="field mono" type=
   const cf = completeFile(r);
   const status = [];
   if (erased) status.push(row('Record', 'Erased: the vehicle data was removed and the hash chain kept', 'warn'));
-  else if (incomplete) status.push(row('Event', 'Incomplete event: kept as evidence. Power or the recorder stopped before the 250 ms pulse was sealed, so only phase 1 exists, and Amber refuses to erase it.', 'warn'));
+  else if (incomplete) status.push(row('Event', 'Incomplete event: kept as evidence. Power or the recorder stopped before the 250 ms delta-V window was recorded and sealed, so only phase 1 exists, and Amber refuses to erase it.', 'warn'));
   else if (r.phase === 'pre') status.push(row('Event', `Phase 1 file of an event whose full record is also stored (${esc(files.find((x) => x.phase === 'full')?.file || '')})`));
-  else if (r.phase === 'full') status.push(row('Event', 'Complete: sealed at the trigger (phase 1) and after the 250 ms pulse (phase 2)'));
+  else if (r.phase === 'full') status.push(row('Event', 'Complete: sealed at the trigger (phase 1) and once the 250 ms delta-V window was recorded (phase 2)'));
   status.push(row('Ignition cycle, crash', esc(r.ignition_cycle ?? '–')));
   status.push(row('Ignition cycle, download', ignDownload));
   if (!erased) {
@@ -179,7 +179,7 @@ ${pre.columns.length < PRE_COLUMNS.length ? `<p class="note">This readout has on
   if (dv.length) {
     const partial = dv.length < 26;
     out.push(`<section class="dv"><h2>Delta-V, longitudinal, 0 to 250 ms</h2>
-<p class="note">Cumulative change in speed after time zero, every 10 ms, rounded to 1 km/h; negative means slowing.${partial ? ` This phase 1 file holds the ${dv.length} points from time zero to the trigger; the rest of the pulse is only in a phase 2 file.` : ''}</p>
+<p class="note">Cumulative change in speed after time zero, every 10 ms, rounded to 1 km/h; negative means slowing.${partial ? ` This phase 1 file holds the ${dv.length} points from time zero to the trigger; the rest of the 250 ms window is only in a phase 2 file.` : ''}</p>
 <figure class="dv-fig">${dvSvg(dv, r)}<figcaption>Delta-V, km/h. Dots are the stored points; the ring is the maximum delta-V.</figcaption></figure>
 <div class="dv-tables">${[dv.slice(0, 13), dv.slice(13)].filter((part) => part.length).map((part) => `<table class="grid-table narrow"><thead><tr><th scope="col">ms after time zero</th><th scope="col">Delta-V<span class="unit">km/h</span></th></tr></thead>
 <tbody>${part.map((p) => `<tr><th scope="row">${p.ms}</th><td>${esc(fmt(p.v, 0))}</td></tr>`).join('')}</tbody></table>`).join('')}</div>

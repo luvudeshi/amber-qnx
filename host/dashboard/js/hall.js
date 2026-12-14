@@ -368,8 +368,30 @@ export class Hall {
       const v = this.dvAt(end);
       g.fillStyle = '#ECEDE9'; g.beginPath(); g.arc(X(end), Y(v), 7, 0, 7); g.fill();
       g.fillStyle = '#B8650F'; g.beginPath(); g.arc(X(end), Y(v), 5, 0, 7); g.fill();
-      g.font = `800 ${Lay.mobile ? 15 : 24}px ${FONT_NUM}`; g.fillStyle = '#24272C'; g.textAlign = 'left';
-      g.fillText(`${minus(v.toFixed(1))} km/h`, X(end) + 10, Y(v) + 8);
+      // once the curve has passed the record's maximum delta-V, the big number is
+      // that maximum, on a ring at its point, not the value at the end of the window
+      const pk = rec.phase === 'full' && Number.isFinite(rec.max_dv_kmh) && rec.max_dv_time_ms != null
+        ? { ms: rec.max_dv_time_ms, v: rec.max_dv_kmh } : null;
+      if (pk && end >= pk.ms) {
+        g.strokeStyle = '#24272C'; g.lineWidth = 2;
+        g.beginPath(); g.arc(X(pk.ms), Y(pk.v), 9, 0, 7); g.stroke();
+        const big = `${minus(pk.v.toFixed(1))} km/h`;
+        g.font = `800 ${Lay.mobile ? 15 : 24}px ${FONT_NUM}`;
+        const bw = g.measureText(big).width;
+        g.font = `600 ${Lay.mobile ? 12 : 14}px ${FONT_UI}`;
+        const cap = `maximum, at ${pk.ms} ms`;
+        const cw = g.measureText(cap).width;
+        const lx = X(pk.ms) + 14, by = Y(pk.v) - (Lay.mobile ? 14 : 18);
+        g.fillStyle = 'rgba(236,237,233,.92)';
+        g.fillRect(lx - 4, by - (Lay.mobile ? 30 : 42), Math.max(bw, cw) + 8, Lay.mobile ? 36 : 48);
+        g.fillStyle = '#24272C'; g.textAlign = 'left';
+        g.fillText(cap, lx, by - (Lay.mobile ? 16 : 24));
+        g.font = `800 ${Lay.mobile ? 15 : 24}px ${FONT_NUM}`;
+        g.fillText(big, lx, by);
+      } else {
+        g.font = `800 ${Lay.mobile ? 15 : 24}px ${FONT_NUM}`; g.fillStyle = '#24272C'; g.textAlign = 'left';
+        g.fillText(`${minus(v.toFixed(1))} km/h`, X(end) + 10, Y(v) + 8);
+      }
       // trigger crossing: the calibration-yellow marker
       const ti = rec.dv_kmh.findIndex((d) => d <= -8);
       if (ti >= 0 && ti * 10 <= end) {

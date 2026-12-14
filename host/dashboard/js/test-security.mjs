@@ -82,6 +82,23 @@ assert.equal(kindOf(odd[0]).id.startsWith('other:'), true);
 assert.equal(mechanismOf(odd[0]), null);
 assert.equal(mechText('qtd'), 'Signed filesystem (QTD)');
 
+/* A flood is one attempt on the list tile; the tile names the plain target
+ * and counts the floods apart. An erase refused for edr:read says it was
+ * refused at open. */
+const fl = groupAttempts(parseDecoy([
+  'decoy: flood /dev/edr/list (200 opens at priority 7: 200 refused, 0 other errors) -> EPERM (blocked) mech=secpol:edr.read',
+  'decoy: read /dev/edr/list -> EPERM (blocked) mech=secpol:edr.read',
+  'decoy: flood /dev/edr/list (200 opens at priority 7: 200 refused, 0 other errors) -> EPERM (blocked) mech=secpol:edr.read',
+  'decoy: devctl ERASE /dev/edr/1 (open) -> EPERM (blocked) mech=secpol:edr.read',
+].join('\n')));
+const fll = fl.find((t) => t.id === 'list');
+assert.equal(fll.count, 3);
+assert.equal(fll.floods, 2);
+assert.equal(fll.target, '/dev/edr/list');
+assert.equal(fl.find((t) => t.id === 'erase').mechs[0].text, 'secpol, refused at open (edr:read)');
+const onlyFlood = groupAttempts(parseDecoy('decoy: flood /dev/edr/list (200 opens at priority 7: 200 refused, 0 other errors) -> EPERM (blocked)'));
+assert.equal(onlyFlood[0].target, '/dev/edr/list');
+
 /* Not decoy lines, blank text */
 assert.deepEqual(parseDecoy('hello\n\nsomething -> else\n'), []);
 assert.deepEqual(groupAttempts([]), []);
