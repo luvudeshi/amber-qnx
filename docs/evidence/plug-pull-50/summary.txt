@@ -1,0 +1,2 @@
+runs=50 corrupt=0 absent=0 pre_only=14 full=36 phase1_on_time=39 phase1_late=0 phase1_none=11
+harness_errors=0

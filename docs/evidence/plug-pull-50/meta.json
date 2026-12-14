@@ -1,0 +1,16 @@
+{
+  "runs_planned": 50,
+  "runs_done": 50,
+  "runs_scored": 50,
+  "harness_errors": 0,
+  "kill_delay_rule": "plug-pull.sh: 0..400 ms after CRASH_START on the serial console, then kill -9 QEMU",
+  "scenario": "frontal",
+  "disk": "raw qnx6, sync=mandatory, icheck=enable",
+  "qemu_drive": "format=raw,cache=directsync,aio=threads",
+  "fresh_disk_at_start": true,
+  "store_newest_seq_at_start": 0,
+  "dry_run": false,
+  "git_commit": "ad51eb0c63a04e7b965f3ca6b1112f711d8c1214",
+  "finished_utc": "2026-12-14",
+  "published_order": 2
+}
