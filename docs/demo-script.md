@@ -57,6 +57,8 @@ Shot 6: say "whole" only if the new record is on the shelf (phase 1 only or full
 
 Shot 7: the power-cut panel shows only the newest campaign (20 cuts), while the README strip adds up all four (110). Pick one and say it: "110 times across four campaigns" over the README strip numbers (or an overlay of them), or "20 times" if the panel stays on screen. Don't mix the two. Say "zero corrupt" only if what is on screen shows `corrupt=0` or 0 corrupt.
 
+Shot 9: the checker does not remove a sentence in every run (the README's screenshot is a run where it removed none). Say "like this one" only if a struck-out sentence is on screen; otherwise end the line at "doesn't support".
+
 Shot 10: make the repository public before the video is published, or the URL leads nowhere.
 
 ### Optional extra if a take runs short
