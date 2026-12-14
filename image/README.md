@@ -68,7 +68,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 |---|---|
 | `policy/amber.pol` | Base secpol policy. Declares the custom class `edr { read export erase }` and the types `sim_t`, `edr_t`, `edrmgr_t` → `edrmgr_run_t` (derived `run` type), `infot_t`, `investigator_t` and `edrmaint_t`, plus their channel, ability and attach rules. `infot_t` has no `edr` permission; `investigator_t` has `read export`; only `edrmaint_t` has `erase`. |
 | `snippets/uids.amber`, `passwd_file.amber`, `group_file.amber` | Service accounts: `edr` 60, `edrmgr` 61, `vsim` 62, `infot` 63, `edrtech` 67 (no login; the maintenance account for the erase demo). Groups: `vbus` 64, `edrread` 65 (root, qnxuser, edrtech), `edrmaint` 66 (edrtech). |
-| `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus scripts. `amber-edr-mount` checks and mounts the evidence disk; `amber-edr-check` says whether `/data/edr` is the evidence disk; `amber-recorder-start` starts the recorder only if it is. `amber-boot-verify` runs `edr-verify -c` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
+| `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus scripts. `amber-edr-mount` checks and mounts the evidence disk; `amber-edr-check` says whether `/data/edr` is the evidence disk; `amber-recorder-start` starts the recorder only if it is. `amber-boot-verify` runs `edr-verify -c -K` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
 | `snippets/data_files.amber` | The `/data/bin/*` links that `host/server.mjs` uses, and the `secpolgenerate` config (below). It deliberately does not create `/data/edr`: that is only the evidence disk's mount point. |
 | `snippets/slm.amber` | SLM components for the start order and restarts. |
 | `snippets/post_start.~90.amber` | The same start order without SLM (`SLM=no`). |
@@ -79,7 +79,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 | Component | Program | User:group (supplementary groups) | secpol type | Priority / CPU | Restart |
 |---|---|---|---|---|---|
 | `amber-edr-disk` | `amber-edr-mount`: `chkqnx6fs`, then mounts the evidence disk on `/data/edr` (see above) | root | `slm_t` | default | runs once (`wait=exit`); SLM retries it if it fails |
-| `amber-verify` | `edr-verify -c -d /data/edr` (verdict printed to the console as `amber-verify: ...`) | 60:60 | `edr_t` | default | runs once (`wait=exit`) |
+| `amber-verify` | `edr-verify -c -K -d /data/edr` (verdict printed to the console as `amber-verify: ...`; `-K`: a store that holds records but has no `pubkey` to pin fails) | 60:60 | `edr_t` | default | runs once (`wait=exit`) |
 | `amber-vehicle-sim` | `vehicle-sim -p 5555` | 62:64 | `sim_t` | sets its own | restart |
 | `amber-recorder` | `amber-recorder-start -d /data/edr` (checks the disk, then `exec edr-recorder -d /data/edr`) | 60:60 (60,64) | `edr_t` | FIFO 63 (its own), CPU 0 | restart |
 | `amber-edr-mgr` | `edr-mgr -r 65 -M 66` (mounts `/dev/edr` as `root:edrread` 0550, erase also needs group `edrmaint`; then moves itself to `edrmgr_run_t`) | 61:61 (61,60) | `edrmgr_t` | default | restart |
@@ -93,7 +93,7 @@ Dependencies:
 - `edr-mgr` waits for the recorder and counts as up once `/dev/edr` exists.
 - The decoy waits for `edr-mgr`.
 
-The recorder runs with `umask 027`: the sealed records and `pubkey` are 0440, `ignition` 0600 and `commit.log` 0640, and the directory is 0750, so only the `edr` group (edr-mgr) can read them and only the recorder can write. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
+The recorder runs with `umask 027`: the sealed records and `pubkey` are 0440, `ignition` 0440 and `commit.log` 0640, and the directory is 0750, so only the `edr` group (edr-mgr) can read them and only the recorder can write. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
 
 ### Killing the recorder
 
@@ -142,6 +142,7 @@ Erase / export demo (as root over ssh; `on -T` switches the type, `on -u <name>`
 on -T investigator_t -u qnxuser edr-ctl export 1 /tmp/e1.edr    # allowed (edr:export)
 on -T investigator_t -u qnxuser edr-ctl erase 2                 # EPERM: no edr:erase
 on -T edrmaint_t     -u edrtech edr-ctl erase 1                 # EPERM: event 1 is LOCKED
+on -T edrmaint_t     -u edrtech edr-ctl erase <n>               # EPERM: event n has no phase-2 file (kept as evidence)
 on -T edrmaint_t     -u edrtech edr-ctl erase 2                 # EROFS: maintenance mode (-E) is off
 on -T user_qnxuser_t -u qnxuser edr-ctl erase 2                 # EPERM: not in group edrmaint
 on -T user_user1_t   -u user1   cat /dev/edr/list               # EACCES: not in group edrread
@@ -176,7 +177,7 @@ To build a secure image:
 - **Open mode, not secure.** The image is `--secpol=open` with the Amber types restricted; QNX platform types and login types are unrestricted (see above). The POSIX groups on `/dev/edr` are what bind those. A secure image needs a complete policy (see "To build a secure image").
 - **Root is trusted.** `user_root_t` is unrestricted and euid 0 passes the POSIX gate; root can also edit the secpol config and the store directly.
 - **The pinned key is not an independent trust anchor.** The recorder writes `/data/edr/pubkey` from `/data/edr/.key` at every start, and edr-mgr and `edr-verify` pin that file. Whoever gets uid `edr` (or root) can replace `.key` and re-sign the whole chain. A production system would provision the public key read-only in the IFS or `/system` and refuse a store whose `pubkey` differs. On a fresh image the key is created on the target at first boot, so it cannot be baked in yet.
-- **A tombstone proves the chain, not the reason.** Anyone with write access to the store could turn an unlocked file into a tombstone (the same power as deleting it), and a tombstone's `LOCKED` flag is not covered by a hash that can still be recomputed.
+- **A tombstone proves the chain, not the reason.** Anyone with write access to the store could turn an unlocked file into a tombstone (the same power as deleting it): a tombstone needs no key. Since record format 3 a tombstone keeps the header, flags included, under the signed hash, so one that clears `LOCKED` fails verification.
 - **Evidence disk size.** `/data/edr` has its own 64 MiB disk, so filling `/data` through the world-writable `/tmp` no longer touches it. Only the recorder can write to it. The recorder still keeps its 16-file space reserve (`/data/edr/.reserve`) for the case where the evidence disk itself fills up.
 - **Evidence disk only tested on x86_64.** On aarch64 `run.sh` attaches it as a second `virtio-blk-device`, and the image expects it at `/dev/hd1`; that is untested.
 - **Root can format it.** The provisioning script copies `mkqnx6fs` to `/tmp` on the target and deletes it afterwards; the image itself has no `mkqnx6fs`. Root can still bring one in.
