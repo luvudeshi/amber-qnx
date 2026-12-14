@@ -5,6 +5,9 @@
        user and groups are always explicit so nothing runs as root. -->
   <SLM:component name="amber-verify">
     <SLM:depend state="stateless">root-fs</SLM:depend>
+    <!-- the script uses a pipe: without pipe(1) running /bin/sh fails with
+         "can't create pipe" on the first boot attempt -->
+    <SLM:depend state="stateless">pipe</SLM:depend>
     <SLM:command>__AMBER_BIN__/amber-boot-verify</SLM:command>
     <SLM:user>__AMBER_EDR_ID__:__AMBER_EDR_ID__</SLM:user>
     SLMTYPE_P(edr_t)

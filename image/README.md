@@ -37,7 +37,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 
 | File | Purpose |
 |---|---|
-| `policy/amber.pol` | Base secpol policy. Declares the custom class `edr { read export erase }` and the types `sim_t`, `edr_t`, `edrmgr_t` → `edrmgr_run_t` (derived `run` type), `infot_t` and `edrmaint_t`, plus their channel, ability and attach rules. `infot_t` has no `edr` permission. |
+| `policy/amber.pol` | Base secpol policy. Declares the custom class `edr { read export erase }` and the types `sim_t`, `edr_t`, `edrmgr_t` → `edrmgr_run_t` (derived `run` type), `infot_t`, `investigator_t` and `edrmaint_t`, plus their channel, ability and attach rules. `infot_t` has no `edr` permission; `investigator_t` has `read export`; only `edrmaint_t` has `erase`. |
 | `snippets/uids.amber`, `passwd_file.amber`, `group_file.amber` | Service accounts: `edr` 60, `edrmgr` 61, `vsim` 62, `infot` 63. Groups: `vbus` 64, `edrread` 65 (root, qnxuser), `edrmaint` 66. |
 | `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus two scripts. `amber-boot-verify` runs `edr-verify -c` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
 | `snippets/data_files.amber` | Creates `/data/edr` (`edr:edr`, `0750`) and the `/data/bin/*` links that `host/server.mjs` uses. Also holds the `secpolgenerate` config (below). |
@@ -56,7 +56,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 | `amber-decoy` | `decoy-infotainment` | 63:63 | `infot_t` | RR 10, CPU 0 | none |
 
 Dependencies:
-- `amber-verify` waits for root-fs.
+- `amber-verify` waits for root-fs and pipe (the script uses a pipe).
 - `amber-vehicle-sim` waits for `amber-verify` and io-sock, and counts as up once `/dev/shmem/amber_vbus` exists.
 - `amber-recorder` waits for vehicle-sim.
 - `edr-mgr` waits for the recorder and counts as up once `/dev/edr` exists.
@@ -64,7 +64,7 @@ Dependencies:
 
 The sealed records in `/data/edr` are mode 0444, but the directory is 0750, so only the `edr` group (edr-mgr) can reach them. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
 
-## Why `SECPOL=open` (with one restricted type)
+## Why `SECPOL=open` (with every Amber type restricted)
 
 A `--secpol=secure` image needs a policy covering every platform type (slogger2, devb, io-sock, sshd, and so on), otherwise it does not boot. `amber.pol` covers only Amber. In `open` mode, `secpolgenerate` uses `amber.pol` as its base policy. `snippets/data_files.amber` replaces `/data/var/secpol/config` (`data.build` keeps the first duplicate entry, and our snippet sorts first) with:
 
@@ -72,22 +72,33 @@ A `--secpol=secure` image needs a policy covering every platform type (slogger2,
 option unrestricted
 option deny_read_exec
 type console_t unrestricted
+type sim_t restricted
+type edr_t restricted
+type edrmgr_t restricted
+type edrmgr_run_t restricted
 type infot_t restricted
+type investigator_t restricted
+type edrmaint_t restricted
 ```
 
 With this config:
-- The platform and the trusted Amber types boot unrestricted. Their privileges are recorded in `/dev/secpolgenerate/policy`.
-- `infot_t` is held to exactly the base policy. It may connect to the log, the filesystem, the console and `edr-mgr`, but it has no `edr` permission.
-- When the decoy calls `secpol_check_permission()` in edr-mgr, the check therefore fails.
+- The QNX platform types (slogger2, devb, io-sock, sshd, `user_root_t` ssh sessions, ...) boot unrestricted. Their privileges are recorded in `/dev/secpolgenerate/policy`.
+- Every Amber type is held to exactly the base policy: anything outside it is denied (and reported in `/dev/secpolgenerate/errors`), not merely learned. On the integration VM the Amber daemons ran with no entry in either file, so `amber.pol` is complete for them.
+- `infot_t` may connect to the log, the filesystem, the console and `edr-mgr`, but it has no `edr` permission, so every `secpol_check_permission()` in edr-mgr fails for it with `EPERM`.
+- Caveat: an *unrestricted* type passes every check (and the rule is learned). That is why the erase demo below uses the restricted `investigator_t` / `edrmaint_t` types instead of the root shell's `user_root_t`.
 
-To restrict more types:
-1. On the target, edit `/data/var/secpol/config` (mode 666), for example `type edrmgr_t restricted`.
-2. Check the file with `secpolgenerate -c /data/var/secpol/config -N`. The only errors should be the "already running" ones.
-3. Reboot.
+Erase / export demo (as root over ssh; `on -T` switches the type):
+```
+on -T investigator_t -u 1000:1000 edr-ctl export 2 /tmp/e2.edr   # allowed (edr:export)
+on -T investigator_t -u 1000:1000 edr-ctl erase 2                # EPERM: no edr:erase
+on -T edrmaint_t     -u 1000:1000 edr-ctl erase 1                # EPERM: record is LOCKED
+on -T edrmaint_t     -u 1000:1000 edr-ctl erase 2                # EROFS: maintenance mode (-E) is off
+on -T infot_t        -u 1000:1000 cat /dev/edr/list              # EPERM: no edr:read
+```
 
-To change the policy without rebuilding:
-1. Compile it in the container: `secpolcompile -o secpol.bin amber.pol`.
-2. Push it: `host/qemu/target.sh push secpol.bin /data/var/secpol/`.
+To change the config or policy without rebuilding (a rebuild wipes `/data`):
+1. Edit `/data/var/secpol/config` (mode 666) on the target, and/or compile the policy in the container (`secpolcompile -o secpol.bin amber.pol`) and copy it over `/data/var/secpol/secpol.bin`.
+2. Run `sync` on the target. `/data` is a Power-Safe filesystem and killing QEMU is a power cut: files that were not synced roll back to the last committed snapshot (the recorder fsyncs its records, `scp` does not).
 3. Reboot.
 
 To build a secure image:
@@ -100,9 +111,9 @@ To build a secure image:
 ## Checks after the first boot
 
 - Console log (`build/vm/output/console.log`): look for `amber-verify: PASS`, `edr-recorder: armed ...` and `edr-mgr: serving /dev/edr ...`, followed by the `decoy: ... -> EPERM (blocked)` / `EACCES` lines.
-- `pidin -f an_`: the Amber processes should show `sim_t`, `edr_t`, `edrmgr_run_t` and `infot_t`.
+- `pidin -f ab_pUVn`: the Amber processes should show `sim_t`, `edr_t`, `edrmgr_run_t` and `infot_t` with their uids and priorities.
 - `slmctl` query: the components are running. Run `slay vehicle-sim` and check that SLM restarts it.
 - `slog2info -b edr_mgr` and `slog2info -b decoy`: denials are logged with the client pid and type.
-- `cat /dev/secpolgenerate/errors`: shows what `infot_t` was refused. If it was refused a channel it needs (for example a platform channel typed `<t>__run`), add an `allow infot_t <t>:channel connect;` rule.
+- `cat /dev/secpolgenerate/errors`: shows what restricted types were refused (normally only `infot_t`). If it was refused a channel it needs (for example a platform channel typed `<t>__run`), add an `allow infot_t <t>:channel connect;` rule.
 - `ls -l /dev/shmem/amber_vbus`: should be `rw-rw----` `vsim:vbus`. `ls -ld /data/edr`: should be `drwxr-x---` `edr:edr`.
-- As root over ssh: `cat /dev/edr/list` and `edr-ctl list` work. `on -T edrmaint_t edr-ctl erase 1` is the only type allowed to erase, and a locked record is still refused. `host/server.mjs` still reads records through `/data/bin/edr-verify`.
+- As root over ssh: `cat /dev/edr/list` and `edr-ctl list` work. `edrmaint_t` is the only type allowed to erase, and a locked record is still refused (see the demo above). `host/server.mjs` still reads records through `/data/bin/edr-verify`.

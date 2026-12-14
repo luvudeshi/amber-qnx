@@ -159,8 +159,10 @@ if [ "$SECPOL" != no ]; then
         "awk '/secpolpush/{if(!p)p=NR} /slm -V|startup.sh/{if(!s)s=NR} END{exit !(p && s && p<s)}' '$B/ifs.build'"
 fi
 if [ "$SECPOL" = open ] || [ "$SECPOL" = develop ]; then
-    check "secpolgenerate config restricts infot_t" \
-        "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{n++} n==1 && /^type infot_t restricted/{f=1} END{exit !f}' '$B/data.build'"
+    for t in sim_t edr_t edrmgr_t edrmgr_run_t infot_t investigator_t edrmaint_t; do
+        check "secpolgenerate config restricts $t" \
+            "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{n++} n==1 && /^type $t restricted/{f=1} END{exit !f}' '$B/data.build'"
+    done
 fi
 [ $fail = 0 ] || die "image checks failed"
 

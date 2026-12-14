@@ -32,6 +32,7 @@ type edr_t, amber_svc;          # edr-recorder and the boot-time edr-verify
 type edrmgr_t, edr_server, amber_svc;     # edr-mgr while it attaches /dev/edr
 type edrmgr_run_t, edr_server, amber_svc; # edr-mgr after secpol_transition_type(NULL, NULL, 0)
 type infot_t;                   # decoy-infotainment: untrusted, nothing over the edr class
+type investigator_t;            # evidence export tooling (edr-ctl): read + export, never erase
 type edrmaint_t;                # service tooling: the only type that may erase
 
 # edr-mgr drops the pathspace ability once /dev/edr is attached.
@@ -53,21 +54,30 @@ type io_sock_t;
 type console_t;
 type user_root_t;
 type user_qnxuser_t;
+type random_t;
+type slm_t;
+
+# Abilities defined by resource managers (not procnto). Declared here so the
+# Amber types can be granted them; the allow lists are the io-sock defaults.
+ability network/jailroot allow { root nonroot };
 
 # ---------------------------------------------------------------------------
 # Channels
 # ---------------------------------------------------------------------------
 # Logging, the filesystems, the console/ptys and pipes for every Amber process.
-allow { amber_svc infot_t edrmaint_t } { slogger2_t devb_t devc_con_t devc_pty_t pipe_t }:channel connect;
+allow { amber_svc infot_t investigator_t edrmaint_t } { slogger2_t devb_t devc_con_t devc_pty_t pipe_t }:channel connect;
 # Private timer/pulse channels (the recorder's 10 ms ticker).
 allow { sim_t edr_t } self:channel connect;
+# The recorder draws its per-ignition signing key from /dev/random.
+allow edr_t random_t:channel connect;
 
 # vehicle-sim serves telemetry over TCP.
 allow sim_t io_sock_t:channel connect;
+allow sim_t self:ability { nonroot network/jailroot };
 
 # Who may talk to edr-mgr at all. The decoy may connect, so that its requests
 # reach edr-mgr and are refused (EPERM) and logged by the edr class check.
-allow { infot_t edrmaint_t console_t user_root_t user_qnxuser_t } edrmgr_t:channel connect;
+allow { infot_t investigator_t edrmaint_t console_t user_root_t user_qnxuser_t slm_t } edrmgr_t:channel connect;
 
 # ---------------------------------------------------------------------------
 # Abilities and path attachments
@@ -83,5 +93,7 @@ allow edrmgr_run_t self:ability { nonroot public_channel };
 # ---------------------------------------------------------------------------
 # Evidence access (the edr class). infot_t is deliberately absent.
 # ---------------------------------------------------------------------------
-allow { console_t user_root_t user_qnxuser_t } edr_server:edr { read export };
+allow { console_t user_root_t user_qnxuser_t investigator_t } edr_server:edr { read export };
 allow edrmaint_t edr_server:edr { read export erase };
+# SLM's <SLM:waitfor wait="pathname">/dev/edr</SLM:waitfor> opens the directory.
+allow slm_t edr_server:edr read;
