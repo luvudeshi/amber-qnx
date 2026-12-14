@@ -556,8 +556,9 @@ export class Hall3D extends Hall {
     this.smokeAcc = Math.min(this.smokeAcc - 1, 2);
     const c = Math.cos(this.psi), sn = Math.sin(this.psi);
     const wheels = latI > brakeI ? [[0.98, 1.49], [-0.98, 1.49], [0.98, -1.31], [-0.98, -1.31]] : [[0.98, 1.49], [-0.98, 1.49]];
-    // still air in the hall frame: the floor (and the air over it) runs back past the car
-    const air = new THREE.Vector3(0, 0, -v);
+    // the car's velocity over the road (props.js keeps the puffs in the road frame; they are dragged a little along)
+    const air = new THREE.Vector3(v * sn, 0, v * c);
+    if (sm.quality !== q) { sm.quality = q; Props.setPropsQuality?.(q); }
     for (const [wx, wz] of wheels) {
       const p = new THREE.Vector3(this.xLat + wx * c + wz * sn, 0.12, wz * c - wx * sn);
       try { sm.emit(p, I, air); } catch { this.smoke = null; return; }
