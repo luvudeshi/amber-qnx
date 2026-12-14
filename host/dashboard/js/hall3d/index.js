@@ -28,6 +28,9 @@ const V_SCALE = 1 / 20;                   // arrow metres per km/h
 const A_SCALE = 2;                        // arrow metres per g (live)
 const A_SCALE_CRASH = 0.12;               // arrow metres per g (crash)
 const ARROW_LIFT = 0.32;                  // the arrows start this far over the roof (m)
+// the high-speed side camera stands a little above the car, looking down through the open
+// side windows so the dummy and the airbag read in the replay (at door height the door hides them)
+const SIDE_CAM_H = 3.0;
 const UP = new THREE.Vector3(0, 1, 0);
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
@@ -672,7 +675,7 @@ export class Hall3D extends Hall {
         const push = rm ? 0 : clamp((s.ms || 0) / 250, 0, 1) * 0.6;
         const dist = (wide ? 9.4 : 8.2) - push;
         const aim = wide ? -2.0 : -0.8;
-        pos = O.clone().addScaledVector(dd, aim - 0.2).addScaledVector(nn, dist).add(new THREE.Vector3(0, 1.05, 0));
+        pos = O.clone().addScaledVector(dd, aim - 0.2).addScaledVector(nn, dist).add(new THREE.Vector3(0, SIDE_CAM_H, 0));
         tgt = O.clone().addScaledVector(dd, aim).add(new THREE.Vector3(0, 0.5, 0));
         fov = fovFor(wide ? 10.6 : 8.4, dist);
         if (this.shot !== 'side') cut = true;

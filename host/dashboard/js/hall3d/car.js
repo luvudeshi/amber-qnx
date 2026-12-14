@@ -246,7 +246,7 @@ export class CarRig {
     if (this.brake) { this.brake.emissiveIntensity = 0.5; this.brakeEm = this.brake.emissive.clone(); this.brakeCol = this.brake.color.clone(); }
     // turn signals: the hazards blink after a crash (amber, 1.5 Hz as on a real car)
     this.signal = this.mats.Signallight;
-    if (this.signal) { this.signal.emissiveIntensity = 0.15; }
+    if (this.signal) { this.signal.emissiveIntensity = 0.15; this.addRepeaters(car); }
     this.hazardT0 = null;
     const rim = this.mats.Rim2;
     if (rim) { rim.color.set('#9a9da0'); rim.roughness = 0.22; }
@@ -295,6 +295,27 @@ export class CarRig {
     this.rigSteering(car);
     if (targets) this.addTargets(car, body);
     this.steer = 0; this.spinAng = 0;
+  }
+
+  /**
+   * Side repeaters in the mirror housings (the model has signals only in a thin strip on the
+   * rear deck): the hazards blink where the side and front-corner cameras can see them.
+   */
+  addRepeaters(car) {
+    car.updateMatrixWorld(true);
+    for (const [name, side] of [['BodyDoorLMirrorColor1', 1], ['BodyDoorRMirrorColor1', -1]]) {
+      const o = car.getObjectByName(name);
+      if (!o) continue;
+      // a strip on the housing's outer end (car frame: housing x 0.93-1.17, y 0.87-1.01, z 0.26-0.60)
+      this.repeater ||= Object.assign(this.signal.clone(), { emissiveIntensity: 0.15 });
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.022, 0.15), this.repeater);
+      const p = car.localToWorld(new THREE.Vector3(side * 1.158, 0.95, 0.43));
+      lamp.position.copy(o.worldToLocal(p));
+      // the lamp's axes along the car's (the mirror node carries the model's own rotation)
+      lamp.quaternion.copy(o.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(car.getWorldQuaternion(new THREE.Quaternion())));
+      lamp.castShadow = false;
+      o.add(lamp);
+    }
   }
 
   rigSteering(car) {
@@ -396,7 +417,8 @@ export class CarRig {
         const ph = (((now - this.hazardT0) / 1000) * 1.5) % 1;
         const on = ph < 0.5 ? Math.min(1, ph / 0.05) : Math.max(0, 1 - (ph - 0.5) / 0.08);
         this.signal.emissiveIntensity = 0.15 + 9 * on;
-      } else { this.hazardT0 = null; this.signal.emissiveIntensity = 0.15; }
+        if (this.repeater) this.repeater.emissiveIntensity = 0.15 + 2.6 * on;     // saturated amber, not blown to white
+      } else { this.hazardT0 = null; this.signal.emissiveIntensity = 0.15; if (this.repeater) this.repeater.emissiveIntensity = 0.15; }
     }
     this.U.uCrushF.value = cF;
     this.U.uCrushR.value = o.crushR || 0;

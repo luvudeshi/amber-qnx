@@ -12,6 +12,8 @@ import { targetTexture, fabricBump } from './textures.js';
 const SKIN = new THREE.MeshPhysicalMaterial({
   color: '#D9A41E', roughness: 0.58, metalness: 0, clearcoat: 0.18, clearcoatRoughness: 0.55,
   sheen: 0.35, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffe7a0'),
+  // a little of the light bounced around the cabin, so the dummy reads under the roof's shadow
+  emissive: new THREE.Color('#D9A41E'), emissiveIntensity: 0.1,
 });
 const RUBBER = new THREE.MeshPhysicalMaterial({ color: '#16171a', roughness: 0.72, metalness: 0, sheen: 0.25, sheenRoughness: 0.7, sheenColor: new THREE.Color('#6a6e75') });
 const JACKET = new THREE.MeshPhysicalMaterial({ color: '#202226', roughness: 0.5, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.5 });
@@ -364,7 +366,8 @@ export function makeBelt(hip) {
 export class Airbag {
   constructor() {
     const bump = fabricBump();
-    const mat = new THREE.MeshPhysicalMaterial({ color: '#ECEAE4', roughness: 0.88, sheen: 0.7, sheenRoughness: 0.75, sheenColor: new THREE.Color('#ffffff'), bumpMap: bump, bumpScale: 0.6 });
+    // white nylon; the faint emissive stands for the cabin's bounce light, so the bag reads in the replay
+    const mat = new THREE.MeshPhysicalMaterial({ color: '#ECEAE4', roughness: 0.88, sheen: 0.7, sheenRoughness: 0.75, sheenColor: new THREE.Color('#ffffff'), bumpMap: bump, bumpScale: 0.6, emissive: new THREE.Color('#ECEAE4'), emissiveIntensity: 0.16 });
     const geo = new THREE.SphereGeometry(1, 56, 36);
     const p = geo.attributes.position, v = new THREE.Vector3();
     const base = new Float32Array(p.count * 3), fold = new Float32Array(p.count * 3), sag = new Float32Array(p.count * 3);

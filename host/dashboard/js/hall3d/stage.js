@@ -39,9 +39,11 @@ const LensShader = {
       float r2 = dot(d, d);
       vec2 off = d * r2 * 0.006;
       vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
-      // the high-speed strobes fire: an over-exposure of the whole plate, highlights first
+      // the high-speed strobes fire: the plate over-exposes, highlights first and rolled off,
+      // while the blacks stay nearly black (an exposure, not a white fade over the picture)
       float fl = clamp(uFlash, 0.0, 1.0);
-      c = 1.0 - (1.0 - c) * (1.0 - 0.62 * fl);
+      vec3 ex = c * (1.0 + 1.8 * fl);
+      c = ex / (1.0 + 0.45 * fl * ex) + 0.04 * fl;
       // grade, as a print film would: lifted, slightly cool blacks; warm, rolled-off highlights;
       // a gentle S-curve and a touch of saturation, then the vignette
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
