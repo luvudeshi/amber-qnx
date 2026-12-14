@@ -88,7 +88,14 @@ clt -syncLicenseKeys -activateAll -listLicenseKeys
 if [ ! -f "$SDP/qnxsdp-env.sh" ]; then
     echo "Installing QNX SDP 8.0 to $SDP (several GB; this takes a while)..."
     clt -mirror
-    clt -installBaseline com.qnx.qnx800 -destination "$SDP"
+    clt -installBaseline com.qnx.qnx800 -destination "$SDP" 2>&1 | tee "$DL_DIR/sdp-install.log"
+    if grep -qE "No space left on device|^!ENTRY [^ ]+ 4 " "$DL_DIR/sdp-install.log" \
+       || [ ! -x "$SDP/host/linux/x86_64/usr/bin/qcc" ]; then
+        echo
+        echo "SDP 8.0 install FAILED (see $DL_DIR/sdp-install.log)."
+        echo "Free disk space if needed, delete $SDP, and run this script again."
+        exit 1
+    fi
 fi
 
 # ---- 5. record what else is available (for picking BSP/QEMU packages) ----

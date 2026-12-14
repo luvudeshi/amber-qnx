@@ -19,7 +19,7 @@ static const scn_def_t DEFS[SCN_COUNT] = {
     [SCN_IDLE]       = { 0.0f,   1, 0,    0,     0,   0 },
     [SCN_HIGHWAY]    = { 100.0f, 1, 0,    0,     0,   0 },
     [SCN_HARD_BRAKE] = { 80.0f,  1, 0,    0,     0,   0 },
-    [SCN_REAR_END]   = { 50.0f,  0, 6700, 21.0f, 90,  0 },
+    [SCN_REAR_END]   = { 50.0f,  0, 6700, 17.0f, 90,  0 },
     [SCN_FRONTAL]    = { 90.0f,  1, 7500, 38.0f, 110, 0 },
     [SCN_POTHOLE]    = { 60.0f,  1, 6000, 0.0f,  30,  4.0f },
 };
