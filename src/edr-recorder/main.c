@@ -92,14 +92,13 @@ static uint32_t ignition_cycle(const char *dir, int *same_boot)
         return v;                                  /* restarted within this boot */
 
     v++;
-    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd >= 0) {
-        int len = snprintf(buf, sizeof buf, "%u\n", v);
-        if (write(fd, buf, (size_t)len) != len)
-            fprintf(stderr, "edr-recorder: cannot write %s\n", path);
-        fsync(fd);
-        close(fd);
-    }
+    /* all-or-nothing (tmp, fsync, rename, fsync the directory): a power cut
+     * leaves the old count or the new one, never an empty file that would
+     * restart the count at 1 */
+    int len = snprintf(buf, sizeof buf, "%u\n", v);
+    int wrc = edr_store_write_replace(dir, "ignition", buf, (size_t)len);
+    if (wrc != 0)
+        fprintf(stderr, "edr-recorder: cannot write %s: %s\n", path, strerror(-wrc));
     unlink(marker);                                /* fails for a foreign one */
     fd = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd >= 0)
@@ -155,7 +154,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    /* records and the public key end up 0440, ignition 0600, commit.log 0640:
+    /* records, the public key and ignition end up 0440, commit.log 0640:
      * group edr (edr-mgr) may read, nobody but the recorder may write */
     umask(027);
     mkdir(dir, 0750);
