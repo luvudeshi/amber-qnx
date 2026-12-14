@@ -20,7 +20,7 @@ else
   OUT     := build/$(ARCH)
   CFLAGS  += -O2 -g -Wall -Wextra -std=gnu11 -D_QNX_SOURCE
   LDLIBS  := -lm -lsocket
-  PROGS   := vehicle-sim edr-recorder edr-verify edr-mgr decoy-infotainment
+  PROGS   := vehicle-sim edr-recorder edr-verify edr-mgr decoy-infotainment edr-ctl
 endif
 
 CFLAGS += -Isrc/common
@@ -47,10 +47,14 @@ $(OUT)/edr-recorder: $(OUT)/obj/edr-recorder/main.o $(COMMON_OBJ)
 $(OUT)/edr-verify: $(OUT)/obj/edr-verify/main.o $(COMMON_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
+# QNX-only programs (resource manager, secpol, slogger2); not built with HOST=1
 $(OUT)/edr-mgr: $(OUT)/obj/edr-mgr/main.o $(COMMON_OBJ)
-	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) -lsecpol
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) -lsecpol -lslog2
 
-$(OUT)/decoy-infotainment: $(OUT)/obj/decoy-infotainment/main.o $(COMMON_OBJ)
+$(OUT)/decoy-infotainment: $(OUT)/obj/decoy-infotainment/main.o
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) -lslog2
+
+$(OUT)/edr-ctl: $(OUT)/obj/edr-ctl/main.o $(OUT)/obj/common/edr_record.o $(OUT)/obj/common/monocypher/monocypher.o
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 $(OUT)/mkrecords: $(OUT)/obj/tools/mkrecords.o $(COMMON_OBJ)
