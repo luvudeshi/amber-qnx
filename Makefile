@@ -177,7 +177,7 @@ fuzz-libfuzzer: fuzz-corpus
 # ---- everything that runs without QNX ----
 CHECK_FUZZ_N ?= 4000
 check:
-	$(MAKE) HOST=1 SAN=0 test
+	$(MAKE) HOST=1 SAN=0 all test
 	$(MAKE) HOST=1 SAN=1 test
 	$(MAKE) HOST=1 SAN=1 fuzz-smoke FUZZ_N=$(CHECK_FUZZ_N)
 	node host/edr-reader/test-citations.mjs
