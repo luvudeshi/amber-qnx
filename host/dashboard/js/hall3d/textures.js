@@ -1,0 +1,176 @@
+/* Procedural textures for the 3D hall: floor paint, the measurement-grid
+ * wall, calibration targets, barrier honeycomb and chevrons.
+ * SPDX-License-Identifier: Apache-2.0 */
+import * as THREE from 'three';
+
+const INK = '#24272C', TARGET = '#F2C200';
+
+function canvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return [c, c.getContext('2d')];
+}
+function tex(c, { srgb = true, repeat = null, aniso = 8 } = {}) {
+  const t = new THREE.CanvasTexture(c);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  t.anisotropy = aniso;
+  t.needsUpdate = true;
+  return t;
+}
+function noiseRng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return (s & 0xffffff) / 0x1000000; };
+}
+
+/** The yellow/black quadrant target stuck on crash-test cars, dummies and barriers. */
+export function targetTexture(size = 256) {
+  const [c, g] = canvas(size, size);
+  const r = size / 2 - 2;
+  g.translate(size / 2, size / 2);
+  g.fillStyle = TARGET; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.fill();
+  g.fillStyle = INK;
+  g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, r, -Math.PI / 2, 0); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, r, Math.PI / 2, Math.PI); g.closePath(); g.fill();
+  g.lineWidth = size * 0.035; g.strokeStyle = INK;
+  g.beginPath(); g.arc(0, 0, r - g.lineWidth / 2, 0, Math.PI * 2); g.stroke();
+  return tex(c);
+}
+
+/**
+ * Runway paint, one 40 m tile (x -4..4 m, z 0..40 m), 64 px per metre.
+ * Alpha carries the paint; worn by noise so it reads as paint on concrete.
+ */
+export function runwayTexture() {
+  const PX = 64, W = 8 * PX, H = 40 * PX;
+  const [c, g] = canvas(W, H);
+  g.clearRect(0, 0, W, H);
+  const X = (m) => (m + 4) * PX;
+  // edge lines, calibration yellow
+  g.fillStyle = TARGET;
+  for (const x of [-2.7, 2.7]) g.fillRect(X(x) - 0.06 * PX, 0, 0.12 * PX, H);
+  // metre ticks outside the edge lines, longer every 5 m
+  g.fillStyle = '#F4F3EE';
+  for (let m = 0; m < 40; m++) {
+    const big = m % 5 === 0;
+    const len = (big ? 0.5 : 0.22) * PX, y = H - m * PX;
+    g.fillRect(X(2.82), y - 0.02 * PX, len, 0.04 * PX);
+    g.fillRect(X(-2.82) - len, y - 0.02 * PX, len, 0.04 * PX);
+  }
+  // the tow-cable slot along the centre: a dark groove with steel lips
+  g.fillStyle = 'rgba(20,22,24,1)'; g.fillRect(X(0) - 0.035 * PX, 0, 0.07 * PX, H);
+  g.fillStyle = 'rgba(150,154,158,1)';
+  g.fillRect(X(-0.07), 0, 0.035 * PX, H); g.fillRect(X(0.035), 0, 0.035 * PX, H);
+  // wear: knock holes in the paint
+  const r = noiseRng(7);
+  g.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 9000; i++) {
+    g.globalAlpha = 0.15 + r() * 0.5;
+    g.fillRect(r() * W, r() * H, 1 + r() * 3, 1 + r() * 3);
+  }
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  const t = tex(c, { repeat: [1, 1] });
+  return t;
+}
+
+/** The impact zone: a hatched box and a yellow/black contact line, one texture 8 x 8 m. */
+export function impactZoneTexture() {
+  const PX = 64, S = 8 * PX;
+  const [c, g] = canvas(S, S);
+  g.strokeStyle = '#F4F3EE'; g.lineWidth = 0.08 * PX;
+  g.strokeRect(0.3 * PX, 0.3 * PX, S - 0.6 * PX, S - 0.6 * PX);
+  g.save();
+  g.beginPath(); g.rect(0.3 * PX, 0.3 * PX, S - 0.6 * PX, S - 0.6 * PX); g.clip();
+  g.lineWidth = 0.05 * PX; g.globalAlpha = 0.55;
+  for (let k = -S; k < 2 * S; k += 0.6 * PX) { g.beginPath(); g.moveTo(k, 0); g.lineTo(k + S, S); g.stroke(); }
+  g.restore();
+  const r = noiseRng(3);
+  g.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 4000; i++) { g.globalAlpha = 0.2 + r() * 0.5; g.fillRect(r() * S, r() * S, 1 + r() * 3, 1 + r() * 3); }
+  return tex(c);
+}
+
+/** The backdrop wall: plaster with the 10 cm measurement grid of the 2D hall, 4 x 4 m tile. */
+export function gridWallTexture() {
+  const PX = 128, S = 4 * PX;
+  const [c, g] = canvas(S, S);
+  g.fillStyle = '#E9EAE6'; g.fillRect(0, 0, S, S);
+  const r = noiseRng(11);
+  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(36,39,44,${0.012 + r() * 0.02})`; g.fillRect(r() * S, r() * S, 2 + r() * 10, 2 + r() * 10); }
+  g.fillStyle = 'rgba(160,163,157,.55)';
+  for (let k = 0; k <= 40; k++) {
+    const p = Math.round((k / 40) * S);
+    const major = k % 5 === 0;
+    const w = major ? 3 : 1.4;
+    g.globalAlpha = major ? 1 : 0.75;
+    g.fillRect(p - w / 2, 0, w, S); g.fillRect(0, p - w / 2, S, w);
+  }
+  g.globalAlpha = 1;
+  return tex(c, { repeat: [1, 1] });
+}
+
+/** Aluminium honeycomb face of the barrier (colour + bump), 512 px for 1 m. */
+export function honeycombTextures() {
+  const S = 512;
+  const [c, g] = canvas(S, S);
+  const [b, gb] = canvas(S, S);
+  g.fillStyle = '#B9BDBF'; g.fillRect(0, 0, S, S);
+  gb.fillStyle = '#fff'; gb.fillRect(0, 0, S, S);
+  const R = 14, w = R * Math.sqrt(3);
+  for (let row = -1; row * R * 1.5 < S + R; row++) {
+    for (let col = -1; col * w < S + w; col++) {
+      const x = col * w + (row % 2 ? w / 2 : 0), y = row * R * 1.5;
+      const hex = (ctx) => { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx[i ? 'lineTo' : 'moveTo'](x + R * Math.cos(a), y + R * Math.sin(a)); } ctx.closePath(); };
+      hex(g); g.fillStyle = '#8F9497'; g.fill(); g.lineWidth = 2.2; g.strokeStyle = '#D6D9DA'; g.stroke();
+      hex(gb); gb.fillStyle = '#3a3a3a'; gb.fill(); gb.lineWidth = 2.2; gb.strokeStyle = '#fff'; gb.stroke();
+    }
+  }
+  return { map: tex(c, { repeat: [1, 1] }), bump: tex(b, { srgb: false, repeat: [1, 1] }) };
+}
+
+/** Yellow/black chevrons for the barrier's sides. */
+export function chevronTexture() {
+  const [c, g] = canvas(256, 64);
+  g.fillStyle = TARGET; g.fillRect(0, 0, 256, 64);
+  g.fillStyle = INK;
+  for (let x = -64; x < 320; x += 48) { g.beginPath(); g.moveTo(x, 64); g.lineTo(x + 24, 64); g.lineTo(x + 56, 0); g.lineTo(x + 32, 0); g.closePath(); g.fill(); }
+  return tex(c, { repeat: [1, 1] });
+}
+
+/** A rough fabric normal-ish bump for the airbag. */
+export function fabricBump() {
+  const S = 256;
+  const [c, g] = canvas(S, S);
+  g.fillStyle = '#808080'; g.fillRect(0, 0, S, S);
+  const r = noiseRng(21);
+  for (let i = 0; i < 70; i++) {
+    g.strokeStyle = `rgba(${r() > 0.5 ? 255 : 0},${r() > 0.5 ? 255 : 0},${r() > 0.5 ? 255 : 0},.08)`;
+    g.lineWidth = 2 + r() * 8;
+    g.beginPath(); g.moveTo(r() * S, r() * S); g.bezierCurveTo(r() * S, r() * S, r() * S, r() * S, r() * S, r() * S); g.stroke();
+  }
+  return tex(c, { srgb: false, repeat: [2, 2] });
+}
+
+/** A soft dark blob for contact shadows under the props. */
+export function blobTexture() {
+  const S = 128;
+  const [c, g] = canvas(S, S);
+  const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  gr.addColorStop(0, 'rgba(0,0,0,.6)'); gr.addColorStop(0.6, 'rgba(0,0,0,.25)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return tex(c, { srgb: false });
+}
+
+/** Dark irregular pothole patch with a lighter broken rim (colour + alpha). */
+export function potholeTexture() {
+  const S = 256;
+  const [c, g] = canvas(S, S);
+  const r = noiseRng(5);
+  const pts = [];
+  for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2, rr = S * (0.36 + r() * 0.08); pts.push([S / 2 + Math.cos(a) * rr, S / 2 + Math.sin(a) * rr * 0.8]); }
+  const path = (k) => { g.beginPath(); pts.forEach(([x, y], i) => { const px = S / 2 + (x - S / 2) * k, py = S / 2 + (y - S / 2) * k; i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.closePath(); };
+  path(1.12); g.fillStyle = 'rgba(120,118,112,.55)'; g.fill();
+  path(1.0); g.fillStyle = '#1d1c1a'; g.fill();
+  for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(${90 + r() * 60},${88 + r() * 60},${84 + r() * 60},.5)`; const a = r() * 6.28, rr = r() * S * 0.33; g.fillRect(S / 2 + Math.cos(a) * rr, S / 2 + Math.sin(a) * rr * 0.8, 2 + r() * 4, 2 + r() * 4); }
+  return tex(c);
+}

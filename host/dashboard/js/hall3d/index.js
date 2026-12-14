@@ -1,0 +1,736 @@
+/* The 3D test hall. It is the 2D Hall (hall.js) with a WebGL picture: the
+ * crash sequence, the record wait, the amber seal and the drop onto the
+ * shelf are the 2D hall's own code; this class replaces what is drawn.
+ * Until the assets are in, or if WebGL fails, the 2D hall draws as before.
+ * SPDX-License-Identifier: Apache-2.0 */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { Hall, PLAN } from '../hall.js';
+import { $, clamp, ease, fitCanvas, reducedMotion, FONT_NUM, FONT_UI, minus } from '../util.js';
+import { makeBubbles, makeCaustics } from '../resin.js';
+import { Stage } from './stage.js';
+import { CarRig, CAR } from './car.js';
+import { Dummy, makeBelt, Airbag } from './dummy.js';
+import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks } from './props.js';
+import { Hud } from './hud.js';
+import { crashPhysics, at, stopping, dv150, yawRate, G } from './physics.js';
+
+const SLOW = 20;                          // the high-speed camera: 250 ms take 5 s
+const SPEED = '#2F5BD3', ACCEL = '#A23B72', INK = '#24272C', DVC = '#B8650F';
+const V_SCALE = 1 / 20;                   // arrow metres per km/h
+const A_SCALE = 2;                        // arrow metres per g (live)
+const A_SCALE_CRASH = 0.12;               // arrow metres per g (crash)
+const UP = new THREE.Vector3(0, 1, 0);
+const DEBUG = new URLSearchParams(location.search).has('debug');
+
+/** Scripted path of the frontal swerve (scenario.c): lateral offset and heading at impact. */
+function predictSwerve() {
+  let psi = 0, x = 0;
+  const dt = 0.002;
+  for (let tau = 6.3; tau < 7.5; tau += dt) {
+    const steer = 15 * clamp((tau - 6.3) / 0.3, 0, 1);
+    const v = tau < 6.45 ? 90 : Math.max(0, 90 - 0.9 * G * 3.6 * (tau - 6.45));
+    const ay = steer * v * 0.0002;
+    psi += yawRate(ay, v) * dt;
+    x += (v / 3.6) * Math.sin(psi) * dt;
+  }
+  return { x, psi };
+}
+
+const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-dt * k));
+
+export class Hall3D extends Hall {
+  constructor(canvas) {
+    super(canvas);
+    this.mode3d = false;
+    this.gl = document.createElement('canvas');
+    this.gl.className = 'gl';
+    this.gl.setAttribute('aria-hidden', 'true');
+    canvas.before(this.gl);
+    // live state of the car in the road frame (the hall scrolls under it)
+    this.sRoad = 0; this.xLat = 0; this.psi = 0; this.spin = 0;
+    this.pitch = 0; this.roll = 0; this.heave = 0; this.axS = 0; this.ayS = 0;
+    this.axHist = [];
+    this.camState = null; this.orbitA = 0.6; this.shotT = 0;
+    this.fps = { n: 0, t0: performance.now(), value: 0, low: 0, high: 0, drops: 0 };
+    this.after = null;                    // the crashed scene, kept until the next test
+    try {
+      this.stage = new Stage(this.gl);
+    } catch (e) {
+      console.warn('3D hall: WebGL unavailable, keeping the 2D hall.', e);
+      this.fail();
+      return;
+    }
+    this.gl.addEventListener('webglcontextlost', (e) => { e.preventDefault(); console.warn('3D hall: WebGL context lost, back to the 2D hall.'); this.fail(); });
+    this.ready = this.init().catch((e) => { console.warn('3D hall: could not load, keeping the 2D hall.', e); this.fail(); });
+  }
+
+  fail() {
+    this.mode3d = false;
+    this.gl?.remove();
+    this.hud?.el.remove(); this.hud?.credit.remove();
+    this.el.classList.remove('three');
+    this.dirty = true;
+  }
+
+  async init() {
+    const st = this.stage;
+    const draco = new DRACOLoader().setDecoderPath('vendor/three/addons/libs/draco/gltf/');
+    const gl = new GLTFLoader().setDRACOLoader(draco);
+    const [carG, coneG] = await Promise.all([
+      gl.loadAsync('assets/models/car-concept.glb'),
+      gl.loadAsync('assets/models/traffic-cone.glb'),
+      st.load(),
+    ]);
+    const S = st.scene;
+    // the test car, and a second one (pearl white) to be struck in the rear-end test
+    const other = carG.scene.clone(true);
+    this.car = new CarRig(carG.scene, { targets: true, name: 'test car' });
+    this.other = new CarRig(other, { paint: { color: '#E9E7E1', metalness: 0.35, roughness: 0.3, trim: '#3b3e42' }, name: 'struck car' });
+    S.add(this.car.root, this.other.root);
+    this.other.root.visible = false;
+    this.car.root.add(contactBlob(2.6, 5.0, 0.75));
+    this.other.root.add(contactBlob(2.6, 5.0, 0.75));
+    // driver, belt, airbag (in the car's body frame so they pitch with it)
+    const hip = new THREE.Vector3(0, 0.25, 0.3).sub(CAR.cg);
+    this.dummy = new Dummy({ hip });
+    this.car.pivot.add(this.dummy.root);
+    this.belt = makeBelt(hip);
+    this.car.pivot.add(this.belt);
+    this.bag = new Airbag();
+    const holder = new THREE.Group();
+    if (this.car.steerPivot) {
+      holder.position.copy(this.car.wheelCentre);
+      holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), this.car.steerAxis);
+    }
+    holder.add(this.bag.mesh);
+    this.car.pivot.add(holder);
+    // props
+    this.barrier = new Barrier(st.wallTex);
+    this.barrier.root.add(contactBlob(2.6, 3.4, 0.6));
+    this.barrier.root.children.at(-1).position.z = 1.6;
+    this.barrier.root.visible = false;
+    S.add(this.barrier.root);
+    this.shards = new Debris();
+    S.add(this.shards.root);
+    this.pothole = makePothole();
+    this.pothole.visible = false;
+    S.add(this.pothole);
+    this.marks = new TyreMarks();
+    S.add(this.marks.mesh);
+    const cones = coneRow(coneG.scene, 8, [[-3.3, 3.6], [-3.3, 5.6], [-3.3, 7.6], [3.3, 6.4], [3.3, 8.4], [3.3, 10.4], [-3.3, -6.5], [-3.3, -9]].map(([x, z]) => ({ x, z })));
+    st.impactZone.add(cones);
+    this.swerve = predictSwerve();
+    this.hud = new Hud(this.el);
+    // compile every program up front so the first crash doesn't stutter
+    this.barrier.root.visible = this.other.root.visible = this.pothole.visible = true;
+    this.bag.set(1); this.shards.spawn(1, 10, { w: 1.6, y0: 0.2, y1: 0.8 }); this.shards.update(0.05);
+    st.impactZone.visible = true;
+    this.layout();
+    this.car.sync(); this.other.sync();
+    try { await st.renderer.compileAsync(S, st.camera); } catch { /* older drivers: compile on first use */ }
+    st.render();
+    this.barrier.root.visible = this.other.root.visible = this.pothole.visible = false;
+    this.bag.set(0); this.shards.clear();
+    st.impactZone.visible = false;
+    st.setQuality(3);
+    this.mode3d = true;
+    this.el.classList.add('three');
+    requestAnimationFrame(() => this.gl.classList.add('on'));
+    if (DEBUG) window.__amber3d = this;
+  }
+
+  /* ---------------- inputs from main.js (the 2D hall's, plus resets) ---------------- */
+  scenario(name, known) {
+    super.scenario(name, known);
+    this.after = null;
+    this.marks?.clear();
+    this.shards?.clear();
+    this.potholeHit = 0; this.bump = null;
+    this.camCut = true;
+  }
+  crash() {
+    const had = !!this.seq;
+    super.crash();
+    if (had || !this.seq || !this.mode3d) return;
+    const s = this.seq;
+    s.d = new THREE.Vector3(Math.sin(this.psi), 0, Math.cos(this.psi));
+    s.n = new THREE.Vector3(Math.cos(this.psi), 0, -Math.sin(this.psi));
+    s.car0 = new THREE.Vector3(this.xLat, 0, 0);
+    s.psi = this.psi;
+    s.O = s.car0.clone().addScaledVector(s.d, CAR.front);
+    s.v0 = this.v;
+    s.belt = this.tel ? this.tel.belt !== 0 : true;
+    if (!s.reduced) this.shards.spawn(Math.round(performance.now()), Math.max(4, this.v / 3.6), { w: CAR.width * 0.8, y0: 0.25, y1: 0.85 });
+    this.camCut = true;
+    this.flashAt = performance.now();
+  }
+
+  /* ---------------- frame loop ---------------- */
+  frame(now) {
+    if (!this.mode3d) return super.frame(now);
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    requestAnimationFrame((t) => this.frame(t));
+    if (document.hidden || (!this.visible && !this.seq)) { this.fps.t0 = now; this.fps.n = 0; return; }
+    this.live(dt);
+    try { this.render3d(now, dt); } catch (e) { console.error(e); }
+    this.measure(now);
+  }
+
+  measure(now) {
+    const f = this.fps;
+    // the amber and the drop are 2D canvas work, not the GPU: don't let them lower the 3D quality
+    if (this.seq && !['impact', 'wait'].includes(this.seq.phase)) { f.n = 0; f.t0 = now; return; }
+    f.n++;
+    if (now - f.t0 < 1000) return;
+    f.value = (f.n * 1000) / (now - f.t0);
+    f.n = 0; f.t0 = now;
+    const q = this.stage.quality;
+    if (f.value < 50) { f.low++; f.high = 0; } else if (f.value > 58) { f.high++; f.low = 0; } else { f.low = 0; f.high = 0; }
+    if (f.low >= 2 && q > 0) { this.stage.setQuality(q - 1); f.low = 0; f.drops++; }
+    else if (f.high >= 10 && q < 3 && f.drops < 3) { this.stage.setQuality(q + 1); f.high = 0; }
+    if (DEBUG) { let d = $('fps3d'); if (!d) { d = document.createElement('p'); d.id = 'fps3d'; d.className = 'fps3d'; this.el.append(d); } d.textContent = `${f.value.toFixed(0)} fps, quality ${this.stage.quality}`; }
+  }
+
+  layout() {
+    const r = this.gl.getBoundingClientRect();
+    this.stage.resize(r.width, r.height);
+  }
+
+  render3d(now, dt) {
+    this.layout();
+    const s = this.seq;
+    const resin = s && ['flood', 'crystal', 'etch', 'hold', 'predrop'].includes(s.phase);
+    if (s && (s.phase === 'impact' || s.phase === 'wait')) this.advanceImpact3d(now, s);
+    if (resin) { this.renderResin(now, dt, s); return; }
+    this.simulate(dt, now);
+    this.direct(dt, now);
+    this.stage.lens.uniforms.uTime.value = now / 1000;
+    const fl = this.flashAt != null && !reducedMotion() ? (now - this.flashAt) / 1000 : 9;
+    this.stage.lens.uniforms.uFlash.value = fl < 0.3 ? 0.9 * (1 - fl / 0.3) ** 2 : 0;
+    this.stage.render();
+    this.overlay(now);
+    if (s && s.phase === 'drop') this.advanceDrop(now, s);
+  }
+
+  /* ---------------- the car in the road frame ---------------- */
+  simulate(dt, now) {
+    const m = this.tel, s = this.seq, rm = reducedMotion();
+    const plan = PLAN[this.scn];
+    const tau = this.tauNow();
+    const car = this.car;
+    // smoothed accelerations for the body and the arrows
+    if (m && !s) { this.axS = damp(this.axS, m.ax, 8, dt); this.ayS = damp(this.ayS, m.ay, 8, dt); }
+    const crashFrame = s || this.after;
+    let carPos, carPsi, crushF = 0, crushR = 0, barrierCrush = 0, obstacle = null;
+    if (!crashFrame) {
+      const v = this.contact ? 0 : this.v / 3.6;
+      if (m && !this.contact) {
+        const swerving = this.scn === 'frontal' && tau != null && tau >= 6.25;
+        this.psi += yawRate(m.ay, this.v) * dt;
+        if (!swerving) { this.psi -= this.psi * 0.6 * dt; this.xLat -= this.xLat * 0.35 * dt; }
+        this.xLat += v * Math.sin(this.psi) * dt;
+      }
+      if (!rm) this.sRoad += v * Math.cos(this.psi) * dt;
+      this.spin += rm ? 0 : clamp((v / CAR.wheelR) * dt, 0, 0.45);
+      carPos = new THREE.Vector3(this.xLat, 0, 0);
+      carPsi = this.psi;
+      // tyre marks while ABS works the brakes
+      if (m && m.abs && this.v > 15 && !rm) {
+        this.markAcc = (this.markAcc || 0) + v * dt;
+        if (this.markAcc > 0.35) {
+          for (const [wx, wz] of [[0.98, 1.49], [-0.98, 1.49], [0.98, -1.31], [-0.98, -1.31]]) {
+            this.marks.add(this.xLat + wx * Math.cos(this.psi) + wz * Math.sin(this.psi), this.sRoad + wz * Math.cos(this.psi) - this.markAcc / 2, this.markAcc, this.psi);
+          }
+          this.markAcc = 0;
+        }
+      }
+      obstacle = this.placeObstacle(plan, carPos);
+    } else {
+      // the crash: everything in record time from the impact pose
+      const sq = s || this.after;
+      const P = sq.P;
+      const ms = s ? (s.ms || 0) : 250;
+      carPsi = sq.psi;
+      let travel = 0, f = 0;
+      if (P && P.v) {
+        travel = at(P.s, ms);
+        const cmax = P.crushMono[P.n - 1] || 1;
+        f = clamp(at(P.crushMono, ms) / cmax, 0, 1);
+      }
+      const kind = sq.kind;
+      if (kind === 'car') { crushF = 0.34 * f; crushR = 0; }
+      else { crushF = 0.52 * f; barrierCrush = f; }
+      this.crumple = f;
+      carPos = sq.car0.clone().addScaledVector(sq.d, travel);
+      const cR = kind === 'car' ? 0.3 * f : 0;
+      obstacle = { kind, pos: sq.O.clone().addScaledVector(sq.d, travel - crushF - cR - (kind === 'barrier' ? 0.45 * 0.55 * f : 0)), psi: sq.psi, crushR: cR, barrierCrush };
+      if (!s?.reduced) this.shards.update(s ? ms / 1000 : 4);
+      // occupant and airbag
+      const occ = P?.occ ? P.occ[Math.min(250, Math.round(ms))] : 0;
+      this.dummy.pose(occ, P ? P.belted : sq.belt);
+      if (P && P.airbag && P.deploy != null) {
+        const fb = clamp((ms - P.deploy) / 30, 0, 1);
+        this.bag.set(fb, clamp((ms - P.deploy - 90) / 160, 0, 1));
+      } else this.bag.set(0);
+    }
+    if (!crashFrame) { this.dummy.pose(0, true); this.bag.set(0); }
+    const beltOn = crashFrame ? ((s || this.after).P ? (s || this.after).P.belted : (s || this.after).belt) : (m ? m.belt !== 0 : true);
+    this.belt.visible = !!beltOn;
+    // body attitude (illustration): pitch -ax·1.2°/g, roll ay·4°/g, plus bumps
+    const deg = Math.PI / 180;
+    let pitchT = crashFrame ? 0 : -this.axS * 1.2 * deg, rollT = crashFrame ? 0 : this.ayS * 4 * deg;
+    if (crashFrame) {
+      const sq = s || this.after;
+      const ms = s ? (s.ms || 0) : 250;
+      const P = sq.P;
+      // nose dives into the impact and settles: driven by the deceleration
+      if (P && P.v) { const gNow = Math.abs(P.g[Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)))] || 0); pitchT = clamp(gNow * 0.35, 0, 4) * deg; }
+    }
+    this.pitch = rm ? pitchT : damp(this.pitch, pitchT, crashFrame ? 30 : 6, dt);
+    this.roll = rm ? rollT : damp(this.roll, rollT, 6, dt);
+    let heave = 0;
+    if (this.bump && !rm) { const e = (now - this.bump.t) / 1000; heave = e < 0.7 ? -this.bump.a * 0.035 * Math.exp(-e * 6) * Math.sin(e * 28) : 0; }
+    const brake = m?.brake ? (m.abs && !rm ? 0.6 + 0.4 * Math.sin(now / 1000 * Math.PI * 2 * 2.5) : 1) : 0;
+    car.root.position.copy(carPos);
+    car.root.rotation.y = carPsi;
+    car.pose({
+      spin: this.spin, steerWheel: crashFrame ? 0 : (m?.steer || 0), roadWheel: crashFrame ? 0 : (m?.steer || 0) / 15,
+      pitch: this.pitch, roll: this.roll, heave, brake: crashFrame ? 1 : brake, crushF, crushR: 0,
+    });
+    car.sync();
+    // obstacle
+    const st = this.stage;
+    this.barrier.root.visible = false; this.other.root.visible = false; this.pothole.visible = false;
+    st.impactZone.visible = false;
+    if (obstacle) {
+      if (obstacle.kind === 'barrier') {
+        this.barrier.root.visible = true;
+        this.barrier.root.position.copy(obstacle.pos);
+        this.barrier.root.rotation.y = obstacle.psi;
+        this.barrier.setCrush(obstacle.barrierCrush || 0);
+      } else if (obstacle.kind === 'car') {
+        const o = this.other;
+        o.root.visible = true;
+        o.root.position.copy(obstacle.pos).addScaledVector(new THREE.Vector3(Math.sin(obstacle.psi), 0, Math.cos(obstacle.psi)), -CAR.rear);
+        o.root.rotation.y = obstacle.psi;
+        o.pose({ spin: 0, pitch: 0, roll: 0, brake: 0, crushF: 0, crushR: obstacle.crushR || 0 });
+        o.sync();
+      } else if (obstacle.kind === 'pothole') {
+        this.pothole.visible = true;
+        this.pothole.position.copy(obstacle.pos);
+      }
+      if (obstacle.kind !== 'pothole') {
+        st.impactZone.visible = true;
+        st.impactZone.position.copy(obstacle.pos);
+        st.impactZone.rotation.y = obstacle.psi;
+        const near = clamp(1 - (obstacle.gap ?? 0) / 40, 0, 1);
+        st.izSpot.intensity = 22 * near;
+      }
+    }
+    this.obstacle = obstacle;
+    this.marks.update(crashFrame ? this.sRoad : this.sRoad);
+    st.setDistance(this.sRoad);
+    st.focusShadow(carPos.clone().add(new THREE.Vector3(0, 0, 1.2)));
+    st.floorRefl.uBlurX.value = rm || crashFrame ? 0 : clamp(this.v / 3.6 / 60 / st.floorTile * 1.4, 0, 0.05);
+  }
+
+  /** Where the scripted obstacle is (road frame, car at the origin). null when none. */
+  placeObstacle(plan, carPos) {
+    if (!plan) return null;
+    const gap = this.gapM();
+    if (gap == null) return null;
+    if (plan.kind === 'pothole') {
+      if (gap < -6 || gap > 90) return null;
+      // left wheels go through it; the jolt (illustration) when each axle drops in
+      if (gap <= 0 && !this.potholeHit) { this.potholeHit = 1; this.bump = { t: performance.now(), a: 1 }; }
+      if (gap <= -CAR.wheelbase && this.potholeHit === 1) { this.potholeHit = 2; this.bump = { t: performance.now(), a: 0.7 }; }
+      return { kind: 'pothole', pos: new THREE.Vector3(carPos.x + 0.98, 0, 1.49 + gap), psi: 0, gap };
+    }
+    if (gap > 140) return null;
+    if (this.contact || gap <= 0) {
+      this.contact = true;
+      const d = new THREE.Vector3(Math.sin(this.psi), 0, Math.cos(this.psi));
+      return { kind: plan.kind, pos: carPos.clone().addScaledVector(d, CAR.front), psi: this.psi, gap: 0 };
+    }
+    if (plan.kind === 'barrier') {
+      const sw = this.swerve;
+      return { kind: 'barrier', pos: new THREE.Vector3(sw.x + CAR.front * Math.sin(sw.psi), 0, CAR.front + gap), psi: sw.psi, gap };
+    }
+    return { kind: plan.kind, pos: new THREE.Vector3(0, 0, CAR.front + gap), psi: 0, gap };
+  }
+
+  /* ---------------- the camera ---------------- */
+  direct(dt, now) {
+    const cam = this.stage.camera;
+    const s = this.seq, rm = reducedMotion();
+    const car = this.car.root;
+    const cpos = car.position.clone();
+    const d = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
+    const n = new THREE.Vector3(d.z, 0, -d.x);
+    const aspect = this.stage.w / this.stage.h;
+    const fovFor = (span, dist) => clamp((2 * Math.atan((span / 2 / dist) / aspect) * 180) / Math.PI, 16, 52);
+    let pos, tgt, fov, cut = this.camCut, k = 2.2;
+    const plan = PLAN[this.scn];
+    const ob = this.obstacle;
+    if (s || this.after) {
+      const sq = s || this.after;
+      const O = sq.O, dd = sq.d, nn = sq.n;
+      if (s && s.phase !== 'drop') {
+        // the high-speed camera: square to the impact, low, long lens; a slow push during the replay
+        const push = rm ? 0 : clamp((s.ms || 0) / 250, 0, 1) * 0.6;
+        const dist = 8.2 - push;
+        pos = O.clone().addScaledVector(dd, -1.0).addScaledVector(nn, dist).add(new THREE.Vector3(0, 1.05, 0));
+        tgt = O.clone().addScaledVector(dd, -0.8).add(new THREE.Vector3(0, 0.5, 0));
+        fov = fovFor(8.4, dist);
+        if (this.shot !== 'side') cut = true;
+        this.shot = 'side';
+      } else {
+        // aftermath: a slow walk around the wreck
+        if (this.shot !== 'after') { this.orbitA = Math.atan2(nn.x, nn.z) + 0.9; cut = true; }
+        this.shot = 'after';
+        if (!rm) this.orbitA += dt * 0.07;
+        const c = O.clone().addScaledVector(dd, -0.6);
+        const R = 8.4;
+        pos = c.clone().add(new THREE.Vector3(Math.sin(this.orbitA) * R, 2.1, Math.cos(this.orbitA) * R));
+        tgt = c.clone().add(new THREE.Vector3(0, 0.45, 0));
+        fov = fovFor(8.5, R);
+        k = 1.2;
+      }
+    } else if (!this.signal || !this.scn || this.scn === 'idle' || this.v < 1) {
+      // parked: orbit
+      if (this.shot !== 'orbit') cut = cut || this.shot == null;
+      this.shot = 'orbit';
+      if (!rm) this.orbitA += dt * 0.08;
+      const R = 9.5;
+      pos = cpos.clone().add(new THREE.Vector3(Math.sin(this.orbitA) * R, 1.7, Math.cos(this.orbitA) * R));
+      tgt = cpos.clone().add(new THREE.Vector3(0, 0.5, 0.25));
+      fov = fovFor(10.5, R);
+      k = 1.4;
+    } else if (ob && ob.kind !== 'pothole' && ob.gap != null && ob.gap < Math.max(26, this.v / 3.6 * 2.6)) {
+      // the approach: behind and above, the obstacle in frame
+      this.shot = 'approach';
+            pos = cpos.clone().addScaledVector(n, 2.2).addScaledVector(d, -9.5).add(new THREE.Vector3(0, 3.4, 0));
+      tgt = cpos.clone().addScaledVector(d, Math.min(9, ob.gap * 0.4 + 3)).add(new THREE.Vector3(0, 0.2, 0));
+      fov = clamp(fovFor(12, pos.distanceTo(tgt)), 26, 44);
+      k = 1.6;
+    } else {
+      // tracking shots: front three-quarter, profile, high rear three-quarter
+      this.shot = 'track';
+      if (!rm) this.shotT += dt;
+      const shots = [
+        { o: [5.6, 1.2, 6.0], t: [0, 0.45, 0.4], span: 10.5 },
+        { o: [8.4, 1.1, 0.6], t: [0, 0.45, 0.25], span: 10.0 },
+        { o: [4.6, 2.8, -7.6], t: [0, 0.3, 3.0], span: 11.5 },
+      ];
+      const T = 7.5, i = rm ? 1 : Math.floor(this.shotT / T) % shots.length, j = (i + 1) % shots.length;
+      const u = rm ? 0 : ease(clamp((this.shotT % T - (T - 1.6)) / 1.6, 0, 1));
+      const A = shots[i], B = shots[j];
+      const lerpA = (a, b) => a.map((x, q) => x + (b[q] - x) * u);
+      const o = lerpA(A.o, B.o), t = lerpA(A.t, B.t);
+      pos = cpos.clone().addScaledVector(n, o[0]).add(new THREE.Vector3(0, o[1], 0)).addScaledVector(d, o[2]);
+      tgt = cpos.clone().addScaledVector(n, t[0]).add(new THREE.Vector3(0, t[1], 0)).addScaledVector(d, t[2]);
+      fov = fovFor(A.span + (B.span - A.span) * u, pos.distanceTo(tgt));
+      k = 3.5;
+      void plan;
+    }
+    if (!this.camState || cut || rm) {
+      this.camState = { pos: pos.clone(), tgt: tgt.clone(), fov };
+    } else {
+      const c = this.camState;
+      c.pos.set(damp(c.pos.x, pos.x, k, dt), damp(c.pos.y, pos.y, k, dt), damp(c.pos.z, pos.z, k, dt));
+      c.tgt.set(damp(c.tgt.x, tgt.x, k * 1.4, dt), damp(c.tgt.y, tgt.y, k * 1.4, dt), damp(c.tgt.z, tgt.z, k * 1.4, dt));
+      c.fov = damp(c.fov, fov, k, dt);
+    }
+    this.camCut = false;
+    cam.position.copy(this.camState.pos);
+    cam.up.copy(UP);
+    cam.lookAt(this.camState.tgt);
+    cam.fov = this.camState.fov;
+    this.lensShift(this.shot === 'side' ? 0.1 : 0.15);
+  }
+
+  /** Shift the lens up (as a view camera does) so the subject clears the instruments at the bottom. */
+  lensShift(k) {
+    const cam = this.stage.camera, W = this.stage.w, H = this.stage.h;
+    if (W < 760) cam.clearViewOffset();
+    else cam.setViewOffset(W, H, 0, H * k, W, H);
+    cam.updateProjectionMatrix();
+  }
+
+  /* ---------------- the replay clock (the 2D hall's, slowed 20 times) ---------------- */
+  advanceImpact3d(now, s) {
+    const elapsed = (now - s.t0) / 1000;
+    const rec = s.rec;
+    if (rec && s.recAt == null) s.recAt = now;
+    if (rec && s.Prec !== rec) { s.Prec = rec; s.P = crashPhysics(rec); }
+    let ms = s.reduced ? 250 : rec ? clamp((now - s.recAt) / SLOW, 0, 250) : 0;
+    const complete = rec && (!rec.preOnly || elapsed > 10);
+    if (rec && !complete) ms = Math.min(ms, (rec.dv_kmh.length - 1) * 10);
+    s.ms = Math.max(s.ms || 0, ms);
+    // no number stands next to the wait: the clock shows crash time from the record only
+    $('slowmo-ms').textContent = `+${Math.round(s.ms)}`;
+    document.querySelector('.slowmo-clock').hidden = !rec;
+    const sub = document.querySelector('.slowmo-sub');
+    if (!rec) sub.textContent = 'Waiting for the sealed record';
+    else if (!complete && s.ms >= (rec.dv_kmh.length - 1) * 10) sub.textContent = 'Sealed at the trigger, completing the record';
+    else sub.textContent = s.reduced ? 'Crash recorded: 250 ms after time zero' : `after time zero, slowed ${SLOW} times`;
+    if (this.hud) {
+      this.hud.setMode(rec && s.P?.v ? 'crash' : 'wait');
+      if (rec && s.P?.v) this.hud.updateCrash(s.P, s.ms);
+    }
+    if (complete && s.ms >= Math.min(250, (rec.dv_kmh.length - 1) * 10)) {
+      if (!s.endAt) s.endAt = now;
+      if (now - s.endAt > (s.reduced ? 0 : 900)) this.startResin3d(now, s);
+    }
+    if (!rec && elapsed > 12) { this.abort(); this.onNoRecord?.(); }
+  }
+
+  abort() {
+    super.abort();
+    this.hud?.setMode('live');
+  }
+
+  /* ---------------- the amber ---------------- */
+  heroCamera(s, p) {
+    const O = s.O, d = s.d, n = s.n;
+    const cam = this.stage.camera;
+    const pos = O.clone().addScaledVector(n, 5.6 - 0.6 * p).addScaledVector(d, 2.9).add(new THREE.Vector3(0, 1.25 - 0.1 * p, 0));
+    const tgt = O.clone().addScaledVector(d, -1.0).addScaledVector(n, 0.2).add(new THREE.Vector3(0, 0.4, 0));
+    cam.position.copy(pos); cam.lookAt(tgt);
+    const aspect = this.stage.w / this.stage.h;
+    cam.fov = clamp((2 * Math.atan((8.2 / 2 / pos.distanceTo(tgt)) / aspect) * 180) / Math.PI, 18, 50);
+    this.lensShift(0.04);
+    this.camState = { pos, tgt, fov: cam.fov };
+    this.shot = 'hero';
+  }
+
+  startResin3d(now, s) {
+    const { g, w: W, h: H } = fitCanvas(this.c, 1.5);
+    this.Lay = { W, H, mobile: W < 760 };
+    this.simulate(0, now);
+    this.heroCamera(s, 0);
+    this.stage.lens.uniforms.uFlash.value = 0;
+    this.stage.render();
+    // the speed from the record is part of the evidence: burnt into its own layer
+    g.clearRect(0, 0, W, H);
+    this.burnSpeed(s.rec);
+    s.burn = document.createElement('canvas');
+    s.burn.width = this.c.width; s.burn.height = this.c.height;
+    s.burn.getContext('2d').drawImage(this.c, 0, 0);
+    s.frozen = document.createElement('canvas');
+    s.frozen.width = this.c.width; s.frozen.height = this.c.height;
+    this.compose(s);
+    s.bubbles = makeBubbles(W, H, s.rec.seq);
+    s.caustics = makeCaustics(W, H, s.rec.seq * 13 + 1);
+    s.focus = this.project(s.O.clone().addScaledVector(s.d, -1.6).add(new THREE.Vector3(0, 0.5, 0)), W, H);
+    this.thumbFrom(s, W, H);
+    s.phase = s.reduced ? 'hold' : 'flood';
+    s.pt = now;
+    $('slowmo').hidden = true;
+    this.el.classList.remove('camera');
+    this.el.classList.add('resin');
+    this.hud?.setMode('live');
+    this.onFreeze?.(s.rec, s.thumb);
+  }
+
+  /** The frame under the resin: the WebGL picture plus the burnt-in speed, copied in the task that rendered it. */
+  compose(s) {
+    const f = s.frozen, g = f.getContext('2d');
+    g.drawImage(this.gl, 0, 0, f.width, f.height);
+    g.drawImage(s.burn, 0, 0);
+  }
+
+  /** The shelf block's picture: a 4:3 crop around the car, without the burnt-in text. */
+  thumbFrom(s, W, H) {
+    const box = new THREE.Box3().setFromObject(this.car.root);
+    const pts = [];
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) pts.push(this.project(new THREE.Vector3(x, y, z), W, H));
+    const x0 = Math.min(...pts.map((p) => p.x)), x1 = Math.max(...pts.map((p) => p.x));
+    const y0 = Math.min(...pts.map((p) => p.y)), y1 = Math.max(...pts.map((p) => p.y));
+    let w = (x1 - x0) * 1.12, hh = w * 0.75;
+    if (hh < (y1 - y0) * 1.2) { hh = (y1 - y0) * 1.2; w = hh / 0.75; }
+    w = Math.min(w, W); hh = Math.min(hh, H);
+    const cx = clamp((x0 + x1) / 2, w / 2, W - w / 2), cy = clamp((y0 + y1) / 2, hh / 2, H - hh / 2);
+    s.thumbRect = { x: cx - w / 2, y: cy - hh / 2, w, h: hh };
+    const t = document.createElement('canvas');
+    t.width = 352; t.height = 264;
+    const k = this.gl.width / W;
+    t.getContext('2d').drawImage(this.gl, s.thumbRect.x * k, s.thumbRect.y * k, w * k, hh * k, 0, 0, 352, 264);
+    s.thumb = t;
+  }
+
+  renderResin(now, dt, s) {
+    const { g, w: W, h: H } = fitCanvas(this.c, 1.5);
+    if (s.phase === 'flood' && !s.reduced) {
+      // a slow push on the hero shot while the resin rises, then the frame sets
+      const p = clamp((now - s.pt) / 1000 / 1.9, 0, 1);
+      this.simulate(0, now);
+      this.heroCamera(s, ease(p));
+      this.stage.render();
+      this.compose(s);
+    }
+    const before = s.phase;
+    this.advanceResin(g, W, H, now, s);
+    if (before === 'flood' && s.phase === 'crystal') {
+      this.thumbFrom(s, W, H);
+      this.onFreeze?.(s.rec, s.thumb);
+    }
+  }
+
+  /* ---------------- vectors and labels, drawn crisp over the picture ---------------- */
+  project(v, W, H) {
+    const p = v.clone().project(this.stage.camera);
+    return { x: (p.x * 0.5 + 0.5) * W, y: (-p.y * 0.5 + 0.5) * H, ok: p.z < 1 && p.z > -1 };
+  }
+
+  overlay(now) {
+    const { g, w: W, h: H } = fitCanvas(this.c, 1.5);
+    g.clearRect(0, 0, W, H);
+    const s = this.seq;
+    if (!this.signal && !s) {                 // no telemetry: nothing pretends to be live
+      g.fillStyle = 'rgba(228,229,225,.55)';
+      g.fillRect(0, 0, W, H);
+      return;
+    }
+    if (W < 520) return;                      // phones: the numbers below the picture say it
+    const car = this.car.root;
+    const d = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
+    const n = new THREE.Vector3(d.z, 0, -d.x);
+    const cg = car.localToWorld(CAR.cg.clone());
+    const P = (v) => this.project(v, W, H);
+    const m = this.tel;
+    const crashFrame = s || this.after;
+    if (s && s.phase === 'drop') return;
+    if (!crashFrame && m) {
+      // live: velocity and acceleration at the centre of gravity
+      if (this.v > 0.5) this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, this.v * V_SCALE)), SPEED, `${Math.round(this.v)} km/h`);
+      const a = new THREE.Vector3().addScaledVector(d, this.axS * A_SCALE).addScaledVector(n, this.ayS * A_SCALE);
+      if (a.length() > 0.08) this.arrow(g, P(cg), P(cg.clone().add(a)), ACCEL, `${minus(Math.hypot(this.axS, this.ayS).toFixed(2))} g`);
+      this.cgMark(g, P(cg));
+      // stopping distance on the floor, and the scripted obstacle
+      const ob = this.obstacle;
+      const crashTest = ob && ob.kind !== 'pothole';
+      if ((crashTest || this.scn === 'hard-brake') && this.v > 3 && !this.contact) {
+        const st = stopping(this.v, m.ax);
+        const front = car.localToWorld(new THREE.Vector3(0, 0, CAR.front));
+        const c = front.clone().addScaledVector(d, st.d);
+        const l = P(c.clone().addScaledVector(n, 2.7)), r = P(c.clone().addScaledVector(n, -2.7));
+        if (l.ok && r.ok && st.d < 140) {
+          g.save();
+          g.setLineDash([10, 7]); g.lineWidth = 2.5; g.strokeStyle = 'rgba(255,255,255,.8)';
+          g.beginPath(); g.moveTo(l.x, l.y); g.lineTo(r.x, r.y); g.stroke();
+          g.lineWidth = 1.6; g.strokeStyle = INK;
+          g.beginPath(); g.moveTo(l.x, l.y); g.lineTo(r.x, r.y); g.stroke();
+          g.restore();
+          this.label(g, l.x + 6, l.y + 24, `Stops here: ${st.d.toFixed(0)} m at ${st.aG.toFixed(2)} g${st.measured ? '' : ', assumed'}`);
+        }
+      }
+      if (crashTest && ob.gap > 0.3) {
+        const top = P(ob.pos.clone().add(new THREE.Vector3(0, ob.kind === 'car' ? 1.35 : 1.25, ob.kind === 'car' ? 0 : 1.2)));
+        if (top.ok) this.label(g, top.x, top.y - 6, `${ob.kind === 'car' ? 'Stopped car' : 'Barrier'} in ${ob.gap.toFixed(0)} m, scripted`, 'center');
+      }
+    } else if (crashFrame) {
+      const sq = s || this.after;
+      const ms = s ? (s.ms || 0) : 250;
+      const Pp = sq.P;
+      if (!Pp || !Pp.v) { this.cgMark(g, P(cg)); return; }
+      if (s) {
+        // during the replay only: the record's velocity and deceleration at the cursor
+        const v = Pp.v0 + at(Pp.dv, ms);
+        this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, Math.max(0, v) * V_SCALE)), SPEED, `${v.toFixed(1)} km/h`);
+        const gi = ms > 0 ? Pp.g[Math.min(Pp.n - 1, Math.max(1, Math.ceil(ms / 10)))] : 0;
+        if (Math.abs(gi) > 0.3) this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, gi * A_SCALE_CRASH)), ACCEL, `${Math.abs(gi).toFixed(1)} g`, true);
+        this.cgMark(g, P(cg));
+      }
+      // the floor ruler: car travel from the impact point
+      const O = sq.O, dd = sq.d, nn = sq.n;
+      const base = O.clone().addScaledVector(nn, CAR.width / 2 + 0.35);
+      const a0 = P(base), a1 = P(base.clone().addScaledVector(dd, 2.25));
+      if (a0.ok && a1.ok) {
+        g.save();
+        g.strokeStyle = INK; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(a0.x, a0.y); g.lineTo(a1.x, a1.y); g.stroke();
+        for (let k = 0; k <= 9; k++) {
+          const p = P(base.clone().addScaledVector(dd, k * 0.25)), q = P(base.clone().addScaledVector(dd, k * 0.25).addScaledVector(nn, k % 4 === 0 ? 0.25 : 0.12));
+          g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke();
+        }
+        const tr = at(Pp.s, ms);
+        const c = P(base.clone().addScaledVector(dd, tr).addScaledVector(nn, 0.3));
+        g.fillStyle = DVC;
+        g.beginPath(); g.moveTo(c.x, c.y - 7); g.lineTo(c.x - 6, c.y - 17); g.lineTo(c.x + 6, c.y - 17); g.closePath(); g.fill();
+        g.restore();
+        this.label(g, c.x + 9, c.y - 12, s ? `${tr.toFixed(2)} m travelled` : `${tr.toFixed(2)} m in the 250 ms recorded`);
+      }
+    }
+  }
+
+  cgMark(g, p) {
+    if (!p.ok) return;
+    const r = 7;
+    g.save();
+    g.fillStyle = '#F2C200'; g.beginPath(); g.arc(p.x, p.y, r, 0, 7); g.fill();
+    g.fillStyle = INK;
+    g.beginPath(); g.moveTo(p.x, p.y); g.arc(p.x, p.y, r, -Math.PI / 2, 0); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(p.x, p.y); g.arc(p.x, p.y, r, Math.PI / 2, Math.PI); g.closePath(); g.fill();
+    g.strokeStyle = INK; g.lineWidth = 1.2; g.beginPath(); g.arc(p.x, p.y, r, 0, 7); g.stroke();
+    g.restore();
+  }
+
+  arrow(g, a, b, color, text, below = false) {
+    if (!a.ok || !b.ok) return;
+    const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+    if (L < 4) return;
+    const ux = dx / L, uy = dy / L, hl = Math.min(13, L * 0.45), hw = hl * 0.48;
+    const bx = b.x - ux * hl, by = b.y - uy * hl;
+    g.save();
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const [col, w] of [['rgba(255,255,255,.85)', 6], [color, 3]]) {
+      g.strokeStyle = col; g.lineWidth = w;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(bx, by); g.stroke();
+      g.fillStyle = col;
+      const o = w > 3 ? 2.5 : 0;
+      g.beginPath(); g.moveTo(b.x + ux * o, b.y + uy * o); g.lineTo(bx - uy * (hw + o), by + ux * (hw + o)); g.lineTo(bx + uy * (hw + o), by - ux * (hw + o)); g.closePath(); g.fill();
+    }
+    g.restore();
+    if (text) {
+      const right = ux >= 0;
+      this.label(g, b.x + (right ? 10 : -10), b.y + (below ? 22 : -10), text, right ? 'left' : 'right', color);
+    }
+  }
+
+  label(g, x, y, text, align = 'left', color = INK) {
+    g.save();
+    g.font = `700 17px ${FONT_NUM}`;
+    g.textAlign = align; g.textBaseline = 'alphabetic';
+    const w = g.measureText(text).width;
+    const W = this.c.clientWidth, H = this.c.clientHeight;
+    const lo = align === 'left' ? 12 : align === 'right' ? w + 12 : w / 2 + 12;
+    const hi = W - (align === 'left' ? w + 12 : align === 'right' ? 12 : w / 2 + 12);
+    x = clamp(x, lo, Math.max(lo, hi)); y = clamp(y, 24, H - 8);
+    const x0 = align === 'left' ? x - 5 : align === 'right' ? x - w - 5 : x - w / 2 - 5;
+    g.fillStyle = 'rgba(236,237,233,.9)';
+    g.fillRect(x0, y - 15, w + 10, 21);
+    g.fillStyle = color === INK ? INK : color;
+    g.fillText(text, x, y);
+    g.restore();
+    void FONT_UI;
+  }
+
+  /* ---------------- live HUD ---------------- */
+  update(m, tau) {
+    super.update(m, tau);
+    if (!this.mode3d || !this.hud) return;
+    this.axHist.push(m.ax);
+    if (this.axHist.length > 3) this.axHist.shift();
+    if (!this.seq) { this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now()); }
+  }
+
+  finish(s) {
+    // keep the crashed scene until the next test
+    if (s && s.O) this.after = { O: s.O, d: s.d, n: s.n, car0: s.car0, psi: s.psi, kind: s.kind, P: s.P, belt: s.belt };
+    super.finish(s);
+  }
+}

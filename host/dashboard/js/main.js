@@ -28,7 +28,22 @@ function keepVerdict(seq, text) {
   try { sessionStorage.setItem('amber-verdict-codes', JSON.stringify([...verdicts])); } catch {}
 }
 
-const hall = new Hall($('hall'));
+/* The test hall: the 3D hall when WebGL2 works (and ?view=2d isn't asked for),
+ * else the 2D one. The 3D hall draws the 2D picture until its assets are in. */
+function want3d() {
+  if (new URLSearchParams(location.search).get('view') === '2d') return false;
+  try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; }
+}
+async function makeHall() {
+  if (want3d()) {
+    try {
+      const { Hall3D } = await import('./hall3d/index.js');
+      return new Hall3D($('hall'));
+    } catch (e) { console.warn('3D hall unavailable, using the 2D hall.', e); }
+  }
+  return new Hall($('hall'));
+}
+const hall = await makeHall();
 const inv = new Investigation();
 const report = new Report(inv);
 const say = (t) => { $('sr-status').textContent = t; };
