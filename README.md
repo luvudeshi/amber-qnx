@@ -3,15 +3,15 @@
 **The car's black box, rebuilt on QNX 8.0: it seals the pre-crash record within a 100 ms deadline, keeps it whole through a power cut mid-crash, and refuses a compromised app on the same ECU.**
 
 <!-- numbers: the published campaign counts appear here, in the scorecard caption and in "9. Plug-pull campaign"; update all three together -->
-| 90 | 0 | 9 of 9 | 74 of 74 |
+| 110 | 0 | 9 of 9 | 94 of 94 |
 |:---:|:---:|:---:|:---:|
 | power cuts in the middle of a crash | corrupt records | tamper kinds denied | logged phase-1 seals within the 100 ms deadline |
 
 <!-- video-url: replace #demo-video with the video link at submission -->
 **[Watch the video](#demo-video)** | **[Try it without QNX](#try-it-without-qnx)** | **[QNX features used](#qnx-features-used)** | [Safety case](docs/safety-case.md) | Honest limits: [see below](#limitations)
 
-<!-- hero: WS8 replaces this image with docs/img/hero-crash.gif (crash to amber seal) -->
-<p align="center"><img src="docs/img/crash-sealed-shelf.jpg" width="800" alt="A frontal crash on the QNX 8.0 target: the record is sealed within the 100 ms deadline and lands at the end of the shelf of sealed, chained records"></p>
+<!-- hero: docs/img/hero-crash.gif and .mp4 are made by tools/capture-hero.mjs from the dashboard on the QNX VM -->
+<p align="center"><a href="docs/img/hero-crash.mp4"><img src="docs/img/hero-crash.gif" width="880" alt="A frontal crash on the QNX 8.0 target, from the dashboard: the car brakes into a barrier, the high-speed camera replays the delta-V from the sealed record, the frame floods with amber and the sealed record drops onto the shelf of chained records"></a><br><sub>A frontal crash on the QNX target, sealed into amber and dropped onto the shelf (<a href="docs/img/hero-crash.mp4">MP4</a>).</sub></p>
 
 Amber is an automotive **event data recorder** (EDR), built on **QNX 8.0**. When a car crashes it has a fraction of a second to save the last 20 seconds of driving before the power may go, and that record must hold up later as evidence. Amber writes it so that a power cut leaves a complete record or none, never a corrupt one. Every record is chained and signed, a compromised app on the same ECU can't touch it, and a local AI model explains the crash in plain English with every sentence tied to the recorded data. It records the core data elements of US 49 CFR Part 563 as amended in December 2024; [docs/part563-mapping.md](docs/part563-mapping.md) lists which ones are covered and which are not.
 
@@ -51,20 +51,31 @@ Each row is something the code or the image really does today. Run the proof com
 
 The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the simulated car live, the sealed records, the investigation of one record, the AI reconstruction, the power-cut test results and every tamper attempt.
 
-| | |
-|---|---|
-| ![A frontal crash on the QNX target: record 80 is sealed within the 100 ms deadline, its phase-1 and full files sit at the end of the shelf](docs/img/crash-sealed-shelf.jpg) | ![The investigation sheet: verified signature and chain, speed and steering before time zero, delta-V during the crash](docs/img/investigation.jpg) |
-| A frontal crash. The record is sealed at the trigger and again after the 250 ms pulse; both files verify. | One record: facts, the 5 s and 20 s pre-crash windows and the delta-V curve. |
-| ![The AI reconstruction: each sentence carries fact citations; a sentence the checker removed is shown struck through with its reason](docs/img/ai-reconstruction.jpg) | ![Tamper attempts: every attempt by the infotainment decoy is denied, including its attempt to kill edr-recorder](docs/img/tamper-wall.jpg) |
-| The AI reconstruction. Every sentence cites facts; the checker removed one it could not match. | Tamper attempts: all nine kinds are denied, including the kill of `edr-recorder`. |
-| ![The power-cut scorecard of the newest campaign: 20 power cuts, 0 corrupt records, 17 complete and 3 phase 1 only](docs/img/power-cut-scorecard.jpg) | |
-| <!-- numbers --> The power-cut test. 90 cuts in the middle of a crash across three published campaigns: 0 corrupt records, 68 complete, 22 phase 1 only, and every logged phase-1 seal within the 100 ms deadline. The panel shows the newest campaign (20 cuts). | |
+<p align="center"><img src="docs/img/crash-sealed-shelf.jpg" width="880" alt="A frontal crash on the QNX target: the note says the record was sealed within the 100 ms deadline and is locked; its phase-1 and full files sit at the end of the shelf of sealed, chained records"></p>
+
+A frontal crash. The record is sealed at the trigger and again after the 250 ms pulse; both files verify and the full one is locked.
+
+<p align="center"><img src="docs/img/investigation.jpg" width="880" alt="The investigation sheet: signature and hash chain verified, phase 1 sealed within the 100 ms deadline, the facts of the record, speed and steering in the 5 seconds before time zero, the delta-V curve and the 10 Hz speed window"></p>
+
+One record: its facts, the 5 s and 20 s pre-crash windows and the delta-V curve.
+
+<p align="center"><img src="docs/img/ai-reconstruction.jpg" width="620" alt="The AI reconstruction: each sentence carries fact citations, the facts read from the record are listed beside it, and a sentence the checker removed is shown struck through with its reason"></p>
+
+The AI reconstruction. Every sentence cites facts; the checker removed one it could not match.
+
+<p align="center"><img src="docs/img/tamper-wall.jpg" width="880" alt="Tamper attempts: nine tiles, one per kind of attack by the infotainment decoy, each denied, with the error it got and the QNX mechanism that refused it, including the kill of edr-recorder"></p>
+
+Tamper attempts: all nine kinds are denied, including the kill of `edr-recorder`.
+
+<p align="center"><img src="docs/img/power-cut-scorecard.jpg" width="880" alt="The power-cut scorecard of the newest published campaign, plug-pull-20-v3: 20 power cuts, 0 corrupt records, 9 complete and 11 phase 1 only, 20 phase-1 seals on time and 0 late"></p>
+
+<!-- numbers --> The power-cut test. 110 cuts in the middle of a crash across four published campaigns: 0 corrupt records, 77 complete, 33 phase 1 only, and every logged phase-1 seal within the 100 ms deadline. The panel shows the newest campaign (20 cuts, record format 3).
 
 All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read with `edr-verify -j` over ssh, tamper lines from the decoy's slog2 log. In them the delta-V curve is still falling when the 250 ms recording window ends, so the maximum delta-V shown is the value at 250 ms; [docs/part563-mapping.md](docs/part563-mapping.md) marks that element as partial.
 
 ## Key properties
 
-- **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late. <!-- numbers --> In the published power-cut campaigns all 74 logged phase-1 commits were on time, on the default image, which also runs the decoy's CPU burner on CPU 0. The phase-1 `fsync` runs inside the 10 ms loop on purpose; the 256-sample bus ring holds the samples that arrive meanwhile, and the recorder catches up on the next ticks.
+- **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late. <!-- numbers --> In the published power-cut campaigns all 94 logged phase-1 commits were on time, on the default image, which also runs the decoy's CPU burner on CPU 0. The phase-1 `fsync` runs inside the 10 ms loop on purpose; the 256-sample bus ring holds the samples that arrive meanwhile, and the recorder catches up on the next ticks.
 - **Not starved.** <!-- WS4: replace with the per-tick ticks_late / ticks_missed counts when they land --> With the decoy and a second 100 % burner on CPU 0, the bus counter `samples_overrun` stayed at 0. That counter only moves when the recorder falls more than the 256-sample ring (about 2.5 s) behind, so it rules out a long stall, not a single late tick. A root busy loop above the recorder did raise it, so it does count ([docs/security.md](docs/security.md#4-real-time-isolation)).
 - **Power-cut safe.** Write to `.tmp`, `fsync`, atomic `rename`, `fsync` the directory, on the QNX Power-Safe filesystem, on a raw evidence disk of its own mounted `sync=mandatory,icheck=enable`. After a power cut each event is cleanly absent, phase-1 intact or full intact, and the boot check proves which. See [docs/power-safety.md](docs/power-safety.md).
 - **Two phases.** If power lasts through the 250 ms crash pulse, a second file (`event_N_full.edr`) adds the whole delta-V curve on the same hash chain.
@@ -123,7 +134,7 @@ After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat b
 - **Root and physical access are out of scope.** Root can edit the policy, the store and the key, and the signing key is created on the target, not provisioned in the IFS, so anyone with uid `edr`, root or the disk can re-sign the chain. See [docs/security.md](docs/security.md#known-limitations).
 - **Two record-format fixes are in progress.** An erase tombstone does not yet bind the record's flags, and an event cut off before phase 2 is stored unlocked. Both are described under [Key properties](#key-properties).
 - **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, looks exactly like a power cut. See [docs/security.md](docs/security.md#hash-chain-signatures-and-key-pinning).
-- **No cut inside the phase-1 commit on the target.** In all 90 power cuts the phase-1 record was already on disk; the cleanly-absent case is covered by host tests only. See [docs/power-safety.md](docs/power-safety.md#results).
+- **No cut inside the phase-1 commit on the target.** In all 110 power cuts the phase-1 record was already on disk; the cleanly-absent case is covered by host tests only. See [docs/power-safety.md](docs/power-safety.md#results).
 - **A power cut is QEMU's `kill -9`.** It is a clean loss of power with a drive that has no write cache, not a brown-out, a torn sector or a disk that lies about flushing. See [docs/power-safety.md](docs/power-safety.md#limits).
 - **x86_64 under QEMU only, simulated car.** No aarch64 image and no real hardware; every vehicle signal comes from the simulator. See [image/README.md](image/README.md#known-limitations) and [docs/part563-mapping.md](docs/part563-mapping.md).
 - **Not a certified product.** [docs/safety-case.md](docs/safety-case.md) is an argument sketch, with no ASIL claim.
@@ -239,7 +250,7 @@ host/qemu/campaign.sh -n 50 --provision     # --provision deletes every record o
 ```
 
 <!-- numbers -->
-Results on the raw `sync=mandatory` disk, 90 power cuts in three campaigns: 0 corrupt, 0 absent, 22 pre-only, 68 full, 0 phase-1 commits late. The newest campaign (20 runs, with the recorder that syncs `commit.log`) logged a phase-1 verdict for every run, all on time. No cut landed inside a phase-1 commit; the cleanly-absent branch is covered by host tests. The scorecards are in [docs/evidence/](docs/evidence/): [plug-pull-20-synced-log](docs/evidence/plug-pull-20-synced-log/), [plug-pull-50](docs/evidence/plug-pull-50/) and [plug-pull-20](docs/evidence/plug-pull-20/). The dashboard's "Power-cut test" panel shows the newest campaign in `build/plug-pull/`, or else the newest published one in `docs/evidence/` (the highest `published_order` in its `meta.json`, now plug-pull-20-synced-log).
+Results on the raw `sync=mandatory` disk, 110 power cuts in four campaigns: 0 corrupt, 0 absent, 33 pre-only, 77 full, 0 phase-1 commits late. The two newest campaigns (20 runs each, with the recorder that syncs `commit.log`; the newest on record format 3) logged a phase-1 verdict for every run, all on time. No cut landed inside a phase-1 commit; the cleanly-absent branch is covered by host tests. The scorecards are in [docs/evidence/](docs/evidence/): [plug-pull-20-v3](docs/evidence/plug-pull-20-v3/), [plug-pull-20-synced-log](docs/evidence/plug-pull-20-synced-log/), [plug-pull-50](docs/evidence/plug-pull-50/) and [plug-pull-20](docs/evidence/plug-pull-20/). The dashboard's "Power-cut test" panel shows the newest campaign in `build/plug-pull/`, or else the newest published one in `docs/evidence/` (the highest `published_order` in its `meta.json`, now plug-pull-20-v3).
 
 ## Repository layout
 
