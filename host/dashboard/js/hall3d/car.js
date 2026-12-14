@@ -13,53 +13,83 @@ export const CAR = {
   wheelR: 0.384, wheelbase: 2.8,
   cg: new THREE.Vector3(0, 0.48, 0.25),          // estimated centre of gravity, car frame
 };
-const FRONT_ZONE = 1.25, REAR_ZONE = 0.9;        // m of car that can crush, front and rear
+const FRONT_ZONE = 1.0, REAR_ZONE = 0.85;        // m of car that can crush, front and rear
+const WHEEL = { y: 0.384, z: 1.49, r: 0.384 };   // front wheel centre and radius, car frame
 
-/* Crush in car space: the zone shortens toward the struck end, the struck face
- * flattens against the obstacle and the panels fold. uCrushF / uCrushR are metres. */
+/* Crush in car space, an illustration of folded sheet metal: the struck end shortens
+ * (more toward the face), the face flattens against the obstacle, the panels fold in
+ * accordion creases (a triangle wave along the car, pushed out of the surface), the hood
+ * buckles up into a ridge, the wheel arch stays with the wheel (which is pushed back a
+ * little), and the hood's rear edge lifts off its gap. Inner parts (engine bay,
+ * interior) only shorten, so they never poke through the skin. uCrushF / uCrushR are metres. */
 const DEFORM_GLSL = `
-uniform float uCrushF; uniform float uCrushR; uniform float uSeed;
+uniform float uCrushF; uniform float uCrushR; uniform float uSeed; uniform float uWheelShift;
 uniform mat4 uCarInv; uniform mat4 uCarMat;
 varying float vCrushK;
+float amberTri(float x) { return 1.0 - 4.0 * abs(fract(x) - 0.5); }
 vec3 amberCrush(vec3 p, out float k) {
   k = 0.0;
   float zs = ${(CAR.front - FRONT_ZONE).toFixed(3)};
   if (uCrushF > 0.0001 && p.z > zs) {
     float L = ${FRONT_ZONE.toFixed(3)};
-    float u = clamp((p.z - zs) / L, 0.0, 1.0);
     float c = uCrushF;
-    float back = c * pow(u, 1.55);
-    p.z = min(p.z - back, ${CAR.front.toFixed(3)} - c + 0.015 * sin(p.x * 7.0 + uSeed));
-    float fold = sin(u * 9.4 + p.x * 3.1 + uSeed) * 0.5 + 0.5;
-    float tent = sin(u * 3.14159);
-    float amp = c * 0.26 * tent;
-    float upper = smoothstep(0.42, 0.8, p.y);
-    p.y += amp * (0.35 + 0.65 * fold) * upper;
-    p.y -= amp * 0.25 * (1.0 - upper) * fold;
-    p.x *= 1.0 + 0.07 * c * u;
-    p.x += c * 0.045 * u * sin(p.z * 11.0 + p.y * 9.0 + uSeed);
-    k = smoothstep(0.02, 0.2, c) * smoothstep(0.05, 0.35, u);
+    float u = clamp((p.z - zs) / L, 0.0, 1.0);
+    float g = u * u * (1.5 - 0.5 * u);
+    float shift = c * g;
+    float z0 = p.z;
+#ifdef AMBER_INNER
+    p.z = min(p.z - shift, ${CAR.front.toFixed(3)} - c - 0.02);
+    p.x *= 1.0 - 0.06 * c * u;
+#else
+    float dw = length(vec2(p.y - ${WHEEL.y.toFixed(3)}, p.z - ${WHEEL.z.toFixed(3)}));
+    float arch = (1.0 - smoothstep(${(WHEEL.r + 0.05).toFixed(3)}, ${(WHEEL.r + 0.28).toFixed(3)}, dw)) * smoothstep(0.42, 0.66, abs(p.x));
+    shift = mix(shift, uWheelShift, arch);
+    p.z = min(p.z - shift, ${CAR.front.toFixed(3)} - c + 0.012 * sin(p.x * 9.0 + p.y * 7.0 + uSeed));
+    // accordion creases, mostly outward
+    float amp = c * 0.12 * smoothstep(0.12, 0.55, u) * (1.0 - arch);
+    float wave = amberTri((z0 - zs) / 0.16 + 0.3 * sin(p.x * 3.3 + uSeed)) * 0.65 + 0.35;
+    vec3 nrm = normalize(vec3(p.x, (p.y - 0.42) * 1.6, 0.0) + vec3(0.0, 0.0001, 0.0));
+    p += nrm * amp * wave;
+    // the hood buckles up into a ridge across the car, peaking mid-zone
+    float top = smoothstep(0.6, 0.78, p.y) * (1.0 - smoothstep(0.5, 0.85, abs(p.x)));
+    float ridge = 1.0 - abs(2.0 * smoothstep(0.08, 0.92, u) - 1.0);
+    p.y += c * 0.32 * top * ridge * ridge * (0.85 + 0.15 * sin(p.x * 5.0 + uSeed));
+    p.x *= 1.0 + 0.05 * c * u * (1.0 - arch);
+#endif
+    k = smoothstep(0.02, 0.14, c) * smoothstep(0.1, 0.45, u);
   }
+#ifdef AMBER_HOOD
+  // the hood's rear edge lifts: the panel gap at the windscreen opens
+  if (uCrushF > 0.0001) p.y += uCrushF * 0.1 * (1.0 - smoothstep(0.95, 1.45, p.z)) * smoothstep(0.55, 0.75, p.y);
+#endif
   float zr = ${(CAR.rear + REAR_ZONE).toFixed(3)};
   if (uCrushR > 0.0001 && p.z < zr) {
     float L = ${REAR_ZONE.toFixed(3)};
     float u = clamp((zr - p.z) / L, 0.0, 1.0);
     float c = uCrushR;
-    p.z = max(p.z + c * pow(u, 1.5), ${CAR.rear.toFixed(3)} + c);
-    float fold = sin(u * 8.0 + p.x * 2.7 + uSeed) * 0.5 + 0.5;
-    p.y += c * 0.18 * sin(u * 3.14159) * (0.3 + 0.7 * fold) * smoothstep(0.5, 0.9, p.y);
-    p.x *= 1.0 + 0.05 * c * u;
-    k = max(k, smoothstep(0.02, 0.2, c) * smoothstep(0.05, 0.35, u));
+    float z0 = p.z;
+    p.z = max(p.z + c * u * u * (1.5 - 0.5 * u), ${CAR.rear.toFixed(3)} + c);
+#ifndef AMBER_INNER
+    float wave = amberTri((zr - z0) / 0.15 + 0.3 * sin(p.x * 2.7 + uSeed)) * 0.65 + 0.35;
+    vec3 nrm = normalize(vec3(p.x, (p.y - 0.5) * 1.6, 0.0) + vec3(0.0, 0.0001, 0.0));
+    p += nrm * c * 0.1 * smoothstep(0.12, 0.55, u) * wave;
+    p.y += c * 0.16 * sin(u * 3.14159) * smoothstep(0.55, 0.85, p.y);
+    p.x *= 1.0 + 0.04 * c * u;
+#else
+    p.x *= 1.0 - 0.05 * c * u;
+#endif
+    k = max(k, smoothstep(0.02, 0.14, c) * smoothstep(0.1, 0.45, u));
   }
   return p;
 }`;
 
-/** Add the crush to a material (shared uniforms object per car). */
-export function crushable(mat, U) {
+/** Add the crush to a material (shared uniforms object per car). role: 'outer' (skin), 'inner' (bay, interior), 'hood'. */
+export function crushable(mat, U, role = 'outer') {
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, U);
+    const def = role === 'inner' ? '#define AMBER_INNER\n' : role === 'hood' ? '#define AMBER_HOOD\n' : '';
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\n' + DEFORM_GLSL)
+      .replace('#include <common>', '#include <common>\n' + def + DEFORM_GLSL)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         {
           mat4 l2c = uCarInv * modelMatrix;
@@ -74,13 +104,13 @@ export function crushable(mat, U) {
       .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         if (vCrushK > 0.001) {
           vec3 fn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
-          normal = normalize(mix(normal, fn, vCrushK * 0.55));
+          normal = normalize(mix(normal, fn, vCrushK * 0.7));
           #ifdef USE_CLEARCOAT
-            clearcoatNormal = normalize(mix(clearcoatNormal, fn, vCrushK * 0.55));
+            clearcoatNormal = normalize(mix(clearcoatNormal, fn, vCrushK * 0.7));
           #endif
         }`);
   };
-  mat.customProgramCacheKey = () => 'amber-crush';
+  mat.customProgramCacheKey = () => 'amber-crush-' + role;
   mat.needsUpdate = true;
 }
 
@@ -93,7 +123,7 @@ export class CarRig {
     this.root.add(car);
     this.car = car;
     this.U = {
-      uCrushF: { value: 0 }, uCrushR: { value: 0 }, uSeed: { value: Math.random() * 6 },
+      uCrushF: { value: 0 }, uCrushR: { value: 0 }, uSeed: { value: Math.random() * 6 }, uWheelShift: { value: 0 },
       uCarInv: { value: new THREE.Matrix4() }, uCarMat: { value: new THREE.Matrix4() },
     };
     // body pivot at the centre of gravity: pitch and roll without moving the wheels
@@ -136,11 +166,26 @@ export class CarRig {
     const rim = this.mats.Rim2;
     if (rim) { rim.color.set('#9a9da0'); rim.roughness = 0.22; }
     const hl = this.mats.Headlight;
-    if (hl) hl.emissiveIntensity = 7;
-    // body materials crush; wheels don't
-    const bodyMats = new Set();
-    body.traverse((o) => { if (o.isMesh) [].concat(o.material).forEach((m) => bodyMats.add(m)); });
-    for (const m of bodyMats) crushable(m, this.U);
+    if (hl) { hl.emissiveIntensity = 7; this.headlight = hl; this.hlColor = hl.color.clone(); }
+    // body materials crush, wheels don't. Inner parts and the hood get their own copies:
+    // the bay and the interior only shorten, the hood's rear edge lifts
+    const roleOf = (o) => /^(Interior|Engine|Axles|BodyHoodInterior|BodyHoodUnder)/.test(o.name) ? 'inner' : /^(BodyHood|BodyHoodTopgrill)$/.test(o.name) ? 'hood' : 'outer';
+    const variants = new Map();
+    const variant = (m, role) => {
+      if (role === 'outer') return m;
+      const k = m.uuid + role;
+      if (!variants.has(k)) variants.set(k, m.clone());
+      return variants.get(k);
+    };
+    const crushMats = new Map();
+    body.traverse((o) => {
+      if (!o.isMesh) return;
+      const role = roleOf(o);
+      o.material = Array.isArray(o.material) ? o.material.map((m) => variant(m, role)) : variant(o.material, role);
+      for (const m of [].concat(o.material)) crushMats.set(m, role);
+    });
+    for (const [m, role] of crushMats) crushable(m, this.U, role);
+    this.wheelZ = this.wheels.map((w) => w.pivot.position.z);
     // windows wound down for the side camera, as in a real test; glass and small interior bits stay out of the floor mirror
     for (const n of ['BodyDoorLWindow', 'BodyDoorRWindow']) { const w = car.getObjectByName(n); if (w) w.visible = false; }
     car.traverse((o) => { if (o.isMesh && (o.material.name === 'Glass' || /^Interior(Pedal|Steering|Door)/.test(o.name))) { o.layers.set(LAYER_NO_REFLECT); o.castShadow = false; } });
@@ -218,8 +263,23 @@ export class CarRig {
     this.pivot.rotation.set(o.pitch || 0, 0, o.roll || 0);
     this.pivot.position.y = CAR.cg.y + (o.heave || 0);
     if (this.brake) this.brake.emissiveIntensity = 0.5 + 4.5 * (o.brake || 0);
-    this.U.uCrushF.value = o.crushF || 0;
+    const cF = o.crushF || 0;
+    this.U.uCrushF.value = cF;
     this.U.uCrushR.value = o.crushR || 0;
+    // the front wheels are pushed back with the arch (the crush at the tyre's front, z 1.87)
+    const uw = Math.min(1, Math.max(0, (WHEEL.z + WHEEL.r - (CAR.front - FRONT_ZONE)) / FRONT_ZONE));
+    const ws = cF * uw * uw * (1.5 - 0.5 * uw);
+    this.U.uWheelShift.value = ws;
+    for (let i = 0; i < 2; i++) {
+      this.wheels[i].pivot.position.z = this.wheelZ[i] - ws;
+      this.wheels[i].pivot.rotation.y += (i ? -1 : 1) * ws * 0.6;      // toe-out as the suspension gives
+    }
+    // the headlamps break at first contact
+    if (this.headlight) {
+      const broken = cF > 0.03;
+      this.headlight.emissiveIntensity = broken ? 0 : 7;
+      this.headlight.color.copy(this.hlColor).multiplyScalar(broken ? 0.15 : 1);
+    }
   }
   /** Call after the car's world matrix changes (before rendering). */
   sync() {

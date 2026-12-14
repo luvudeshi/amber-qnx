@@ -5,53 +5,83 @@
  * SPDX-License-Identifier: Apache-2.0 */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { honeycombTextures, chevronTexture, targetTexture, potholeTexture, blobTexture } from './textures.js';
+import { honeycombTextures, chevronTexture, targetTexture, potholeTexture, blobTexture, brushedTexture } from './textures.js';
 
 /**
- * A moving barrier on a trolley: steel chassis, ballast, and an aluminium
- * honeycomb face that the car strikes. Its local frame: face at z = 0, body toward +z.
+ * A mobile deformable barrier: an aluminium honeycomb block (cells end-on at the
+ * struck face) on a steel face plate, a ladder-frame trolley with stacked steel
+ * ballast plates, yellow side skirts with calibration targets, an instrument box
+ * and four braked wheels. Its local frame: struck face at z = 0, body toward +z.
+ * It looks generic on purpose (no real barrier maker's design).
  */
 export class Barrier {
-  constructor(wallTex) {
+  constructor() {
     const g = this.root = new THREE.Group();
-    const steel = new THREE.MeshStandardMaterial({ color: '#2E3238', roughness: 0.42, metalness: 0.75 });
-    const paint = new THREE.MeshPhysicalMaterial({ color: '#E5B310', roughness: 0.35, metalness: 0.1, clearcoat: 0.5, clearcoatRoughness: 0.3 });
+    const steel = new THREE.MeshStandardMaterial({ color: '#202327', roughness: 0.42, metalness: 0.8 });
+    const brushed = brushedTexture();
+    const plate = new THREE.MeshStandardMaterial({ map: brushed, color: '#C4C9CE', roughness: 0.38, metalness: 0.55 });
+    const paint = new THREE.MeshPhysicalMaterial({ color: '#E8B512', roughness: 0.32, metalness: 0.05, clearcoat: 0.8, clearcoatRoughness: 0.18 });
+    const rubber = new THREE.MeshStandardMaterial({ color: '#141517', roughness: 0.82 });
     const hc = honeycombTextures();
-    hc.map.repeat.set(2, 0.7); hc.bump.repeat.set(2, 0.7);
-    const faceMat = new THREE.MeshStandardMaterial({ map: hc.map, bumpMap: hc.bump, bumpScale: 2.5, roughness: 0.38, metalness: 0.9 });
-    const ballast = new THREE.MeshStandardMaterial({ map: wallTex.map, normalMap: wallTex.normalMap, roughnessMap: wallTex.arm, color: '#d2d2cc' });
-    const chev = chevronTexture();
-    const chevMat = new THREE.MeshStandardMaterial({ map: chev, roughness: 0.5 });
-    const W = 2.0, Dz = 2.4;
-    // honeycomb block: two stacked layers like an ODB/MDB face
+    hc.map.repeat.set(1.7, 0.5); hc.bump.repeat.set(1.7, 0.5);
+    hc.side.repeat.set(0.45, 0.5);
+    const hFace = new THREE.MeshStandardMaterial({ map: hc.map, bumpMap: hc.bump, bumpScale: 3, roughness: 0.4, metalness: 0.6 });
+    const hSide = new THREE.MeshStandardMaterial({ map: hc.side, roughness: 0.32, metalness: 0.6 });
+    const box = (w, h, d, mat, x, y, z, r = 0) => {
+      const m = new THREE.Mesh(r ? new RoundedBoxGeometry(w, h, d, 2, r) : new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); g.add(m); return m;
+    };
+    const W = 1.7;
+    // the honeycomb block: crushes along z (setCrush)
     this.face = new THREE.Group();
-    const f1 = new THREE.Mesh(new THREE.BoxGeometry(W, 0.5, 0.45), faceMat); f1.position.set(0, 0.55, 0.225);
-    const f2 = new THREE.Mesh(new THREE.BoxGeometry(W, 0.25, 0.3), faceMat); f2.position.set(0, 0.2, 0.15);
-    for (const f of [f1, f2]) { f.castShadow = f.receiveShadow = true; this.face.add(f); }
+    const hb = new THREE.Mesh(new THREE.BoxGeometry(W, 0.5, 0.45), [hSide, hSide, hSide, hSide, hFace, hFace]);
+    hb.position.set(0, 0.55, 0.225);
+    this.face.add(hb);
+    // its aluminium edge trim
+    for (const y of [0.3, 0.8]) { const t = new THREE.Mesh(new THREE.BoxGeometry(W + 0.02, 0.025, 0.45), plate); t.position.set(0, y, 0.225); this.face.add(t); }
     g.add(this.face);
-    // backing plate and chassis
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(W + 0.1, 0.95, 0.08), steel); plate.position.set(0, 0.5, 0.5); g.add(plate);
-    const chassis = new THREE.Mesh(new RoundedBoxGeometry(W, 0.3, Dz, 2, 0.04), paint); chassis.position.set(0, 0.3, 0.54 + Dz / 2); g.add(chassis);
-    const stripeL = new THREE.Mesh(new THREE.PlaneGeometry(Dz - 0.2, 0.18), chevMat); stripeL.position.set(W / 2 + 0.002, 0.3, 0.54 + Dz / 2); stripeL.rotation.y = Math.PI / 2; g.add(stripeL);
-    const stripeR = stripeL.clone(); stripeR.position.x = -W / 2 - 0.002; stripeR.rotation.y = -Math.PI / 2; g.add(stripeR);
-    // ballast blocks
-    for (let i = 0; i < 3; i++) {
-      const b = new THREE.Mesh(new RoundedBoxGeometry(W - 0.15, 0.55, 0.7, 2, 0.02), ballast);
-      b.position.set(0, 0.73, 0.85 + i * 0.75);
-      g.add(b);
+    // face plate and its stiffeners
+    box(W + 0.12, 0.66, 0.05, steel, 0, 0.55, 0.475);
+    for (const x of [-0.6, 0, 0.6]) box(0.06, 0.66, 0.12, steel, x, 0.55, 0.56);
+    // ladder frame and deck
+    for (const x of [-0.72, 0.72]) box(0.12, 0.16, 2.7, steel, x, 0.3, 1.85);
+    for (const z of [0.62, 1.85, 3.1]) box(1.56, 0.1, 0.12, steel, 0, 0.3, z);
+    box(1.62, 0.03, 2.55, steel, 0, 0.395, 1.9);
+    // stacked ballast plates, two stacks
+    for (const z of [1.25, 2.45]) for (let k = 0; k < 4; k++) box(1.42, 0.085, 0.95, plate, 0, 0.455 + k * 0.092, z, 0.012);
+    // tie rods through the stacks
+    for (const z of [0.85, 1.65, 2.05, 2.85]) for (const x of [-0.62, 0.62]) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 10), steel);
+      rod.position.set(x, 0.6, z); g.add(rod);
     }
-    // targets on the sides of the ballast
+    // yellow side skirts with targets
     const tgt = new THREE.MeshStandardMaterial({ map: targetTexture(128), roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -2 });
-    for (const s of [1, -1]) for (const z of [0.85, 2.35]) {
-      const d = new THREE.Mesh(new THREE.CircleGeometry(0.1, 24), tgt);
-      d.position.set(s * ((W - 0.15) / 2 + 0.003), 0.73, z); d.rotation.y = s * Math.PI / 2; g.add(d);
+    for (const sx of [1, -1]) {
+      box(0.03, 0.2, 2.7, paint, sx * 0.84, 0.3, 1.85, 0.01);
+      for (const z of [0.95, 2.75]) {
+        const d = new THREE.Mesh(new THREE.CircleGeometry(0.085, 28), tgt);
+        d.position.set(sx * 0.857, 0.3, z); d.rotation.y = sx * Math.PI / 2; g.add(d);
+      }
     }
-    // wheels
+    // the front skirt below the face plate, hazard striped
+    const chev = chevronTexture(); chev.repeat.set(2, 1);
+    box(W + 0.12, 0.14, 0.03, new THREE.MeshStandardMaterial({ map: chev, roughness: 0.4 }), 0, 0.2, 0.5);
+    // instrument box (accelerometers) with a status lamp
+    box(0.34, 0.14, 0.26, new THREE.MeshStandardMaterial({ color: '#2B2F35', roughness: 0.5, metalness: 0.4 }), 0, 0.88, 1.85, 0.02);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 8), new THREE.MeshStandardMaterial({ color: '#111', emissive: new THREE.Color('#3BE07A'), emissiveIntensity: 6 }));
+    lamp.position.set(0.12, 0.96, 1.74); g.add(lamp);
+    // tow hitch at the back
+    box(0.1, 0.08, 0.35, steel, 0, 0.3, 3.3);
+    // wheels: tyre and steel rim, on stub axles
     this.wheels = [];
-    const tyre = new THREE.MeshStandardMaterial({ color: '#151617', roughness: 0.7 });
-    for (const [x, z] of [[0.82, 0.95], [-0.82, 0.95], [0.82, 2.35], [-0.82, 2.35]]) {
-      const w = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 24), tyre);
-      w.rotation.z = Math.PI / 2; w.position.set(x * 1.12, 0.16, z);
+    const rim = new THREE.MeshStandardMaterial({ color: '#8A9096', roughness: 0.3, metalness: 0.9 });
+    for (const [x, z] of [[0.86, 0.95], [-0.86, 0.95], [0.86, 2.75], [-0.86, 2.75]]) {
+      const w = new THREE.Group();
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.15, 32), rubber);
+      const r = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.155, 24), rim);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.17, 12), steel);
+      w.add(t, r, hub);
+      w.rotation.z = Math.PI / 2; w.position.set(x * 1.06, 0.2, z);
       g.add(w); this.wheels.push(w);
     }
     g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -185,4 +215,53 @@ export class TyreMarks {
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
   }
+}
+
+/**
+ * Crash-lab set dressing around the impact point (impact-zone frame: obstacle face at
+ * z = 0, the car arriving from -z): a cantilevered light gantry over the zone, and two
+ * high-speed camera towers with LED panels on the backdrop side, aimed at the impact.
+ */
+export function labDressing() {
+  const g = new THREE.Group();
+  const steel = new THREE.MeshStandardMaterial({ color: '#1C1F23', roughness: 0.45, metalness: 0.75 });
+  const alu = new THREE.MeshStandardMaterial({ color: '#7D838A', roughness: 0.35, metalness: 0.9 });
+  const black = new THREE.MeshStandardMaterial({ color: '#0E0F11', roughness: 0.5, metalness: 0.3 });
+  const glass = new THREE.MeshStandardMaterial({ color: '#0A1018', roughness: 0.05, metalness: 0.2, envMapIntensity: 2 });
+  const led = new THREE.MeshStandardMaterial({ color: '#111', emissive: new THREE.Color('#F4F1EA'), emissiveIntensity: 12, roughness: 1 });
+  const add = (geo, mat, x, y, z, parent = g) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; parent.add(m); return m; };
+  // gantry: two posts on the backdrop side, beams across the zone over the light panels
+  for (const z of [-3.2, 1.2]) {
+    add(new THREE.BoxGeometry(0.22, 6.5, 0.22), steel, -4.6, 3.25, z);
+    add(new THREE.BoxGeometry(7.8, 0.18, 0.18), steel, -0.8, 6.48, z);
+    add(new THREE.BoxGeometry(7.8, 0.06, 0.06), alu, -0.8, 6.3, z + 0.3);
+  }
+  add(new THREE.BoxGeometry(0.16, 0.16, 4.6), steel, -0.8, 6.62, -1.0);
+  // high-speed camera towers aimed at the impact point
+  const aim = new THREE.Vector3(0, 0.55, -0.6);
+  for (const [x, z, h] of [[-3.7, 0.9, 1.9], [-3.7, -4.2, 2.4]]) {
+    const t = new THREE.Group();
+    t.position.set(x, 0, z);
+    g.add(t);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const leg = add(new THREE.CylinderGeometry(0.018, 0.022, 0.75, 8), alu, Math.cos(a) * 0.22, 0.33, Math.sin(a) * 0.22, t);
+      leg.rotation.set(Math.sin(a) * 0.55, 0, -Math.cos(a) * 0.55);
+    }
+    add(new THREE.CylinderGeometry(0.03, 0.03, h, 10), alu, 0, h / 2 + 0.3, 0, t);
+    const head = new THREE.Group();
+    head.position.set(0, h + 0.38, 0);
+    const dx = aim.x - x, dy = aim.y - (h + 0.38), dz = aim.z - z;
+    head.rotation.order = 'YXZ';
+    head.rotation.y = Math.atan2(dx, dz);
+    head.rotation.x = -Math.atan2(dy, Math.hypot(dx, dz));
+    t.add(head);
+    add(new THREE.BoxGeometry(0.16, 0.15, 0.26), black, 0, 0, 0, head);
+    const lens = add(new THREE.CylinderGeometry(0.05, 0.055, 0.16, 20), black, 0, 0, 0.2, head);
+    lens.rotation.x = Math.PI / 2;
+    add(new THREE.CircleGeometry(0.045, 20), glass, 0, 0, 0.281, head).castShadow = false;
+    add(new THREE.BoxGeometry(0.42, 0.28, 0.04), black, 0, 0.3, 0.02, head).castShadow = false;
+    add(new THREE.PlaneGeometry(0.38, 0.24), led, 0, 0.3, 0.041, head).castShadow = false;
+  }
+  return g;
 }

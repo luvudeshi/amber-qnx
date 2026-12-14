@@ -166,7 +166,7 @@ h3 { font-size: 24px; }
   .hall.three .rec-track li span::before { border-color: var(--g-ink-2); }
   .hall.three .rec-track li.done span::before { background: var(--g-ink-2); }
   .hall.three .rec-track li.cur span::before { border-color: var(--g-ink); }
-  .hall.three .hall-note { color: var(--g-ink); font-size: 14px; max-width: 34ch; margin-top: 12px; padding: 10px 14px; }
+  .hall.three .hall-note { color: var(--g-ink); font-size: 14px; max-width: 34ch; margin-top: 12px; padding: 10px 14px; justify-self: start; margin-left: -6px; }
   .hall.three .hall-note b { font-size: 20px; }
   /* the slow-motion clock lives inside the title card's column, right under it */
   .hall.three .slowmo { padding: 0; border: 0; background: none; }

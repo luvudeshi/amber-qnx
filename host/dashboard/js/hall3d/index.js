@@ -12,7 +12,7 @@ import { makeBubbles, makeCaustics } from '../resin.js';
 import { Stage } from './stage.js';
 import { CarRig, CAR } from './car.js';
 import { Dummy, makeBelt, Airbag } from './dummy.js';
-import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks } from './props.js';
+import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks, labDressing } from './props.js';
 import { Hud, dark } from './hud.js';
 import { crashPhysics, at, stopping, dv150, yawRate, G } from './physics.js';
 
@@ -131,9 +131,9 @@ export class Hall3D extends Hall {
     holder.add(this.bag.mesh);
     this.car.pivot.add(holder);
     // props
-    this.barrier = new Barrier(st.wallTex);
-    this.barrier.root.add(contactBlob(2.6, 3.4, 0.6));
-    this.barrier.root.children.at(-1).position.z = 1.6;
+    this.barrier = new Barrier();
+    this.barrier.root.add(contactBlob(2.3, 3.8, 0.75));
+    this.barrier.root.children.at(-1).position.z = 1.8;
     this.barrier.root.visible = false;
     S.add(this.barrier.root);
     this.shards = new Debris();
@@ -145,6 +145,7 @@ export class Hall3D extends Hall {
     S.add(this.marks.mesh);
     const cones = coneRow(coneG.scene, 8, [[-3.3, 3.6], [-3.3, 5.6], [-3.3, 7.6], [3.3, 6.4], [3.3, 8.4], [3.3, 10.4], [-3.3, -6.5], [-3.3, -9]].map(([x, z]) => ({ x, z })));
     st.impactZone.add(cones);
+    st.impactZone.add(labDressing());
     this.swerve = predictSwerve();
     this.hud = new Hud(this.el);
     // compile every program up front so the first crash doesn't stutter
@@ -336,7 +337,7 @@ export class Hall3D extends Hall {
       // the crash: everything in record time from the impact pose
       const sq = s || this.after;
       const P = sq.P;
-      const ms = Math.min(s ? (s.ms || 0) : 250, P?.end ?? 250);
+      const ms = DEBUG && this.debugMs != null ? this.debugMs : Math.min(s ? (s.ms || 0) : 250, P?.end ?? 250);
       carPsi = sq.psi;
       let travel = 0, f = 0;
       if (P && P.v) {
@@ -449,6 +450,12 @@ export class Hall3D extends Hall {
   /* ---------------- the camera ---------------- */
   direct(dt, now) {
     const cam = this.stage.camera;
+    if (DEBUG && this.debugCam) {           // ?debug=1: a fixed camera for inspecting poses (relative to the car)
+      const c = this.debugCam, o = this.car.root.position;
+      cam.position.set(o.x + c.pos[0], c.pos[1], o.z + c.pos[2]); cam.up.copy(UP); cam.lookAt(o.x + c.tgt[0], c.tgt[1], o.z + c.tgt[2]);
+      cam.fov = c.fov || 30; cam.clearViewOffset(); cam.updateProjectionMatrix();
+      return;
+    }
     const s = this.seq, rm = reducedMotion();
     const car = this.car.root;
     const cpos = car.position.clone();
@@ -472,15 +479,18 @@ export class Hall3D extends Hall {
         if (this.shot !== 'side') cut = true;
         this.shot = 'side';
       } else {
-        // aftermath: a slow walk around the wreck
-        if (this.shot !== 'after') { this.orbitA = Math.atan2(nn.x, nn.z) + 0.9; cut = true; }
+        // aftermath: the crushed front at three-quarters, swinging slowly between the
+        // side and the front corner (never round to the undamaged rear)
+        if (this.shot !== 'after') { this.orbitA = 0; cut = true; }
         this.shot = 'after';
-        if (!rm) this.orbitA += dt * 0.07;
-        const c = O.clone().addScaledVector(dd, -0.6);
-        const R = 8.4;
-        pos = c.clone().add(new THREE.Vector3(Math.sin(this.orbitA) * R, 2.1, Math.cos(this.orbitA) * R));
-        tgt = c.clone().add(new THREE.Vector3(0, 0.45, 0));
-        fov = fovFor(8.5, R);
+        if (!rm) this.orbitA += dt;
+        const th = 0.4 + 0.24 * Math.sin(this.orbitA * 0.16);
+        const front = sq.car0.clone().addScaledVector(dd, (sq.P?.v ? at(sq.P.s, Math.min(250, sq.P.end)) : 0) + CAR.front - 0.9);
+        const R = 6.6;
+        const dir = nn.clone().multiplyScalar(Math.cos(th)).addScaledVector(dd, Math.sin(th));
+        pos = front.clone().addScaledVector(dir, R).add(new THREE.Vector3(0, 2.4, 0));
+        tgt = front.clone().addScaledVector(dd, -0.7).add(new THREE.Vector3(0, 0.35, 0));
+        fov = fovFor(7.2, R);
         k = 1.2;
       }
     } else if (!this.signal || !this.scn || this.scn === 'idle' || this.v < 1) {

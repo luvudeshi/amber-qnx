@@ -118,23 +118,46 @@ export function gridWallTexture() {
   return tex(c, { repeat: [1, 1] });
 }
 
-/** Aluminium honeycomb face of the barrier (colour + bump), 512 px for 1 m. */
+/** Aluminium honeycomb: the struck face shows the cells end-on (colour + bump), the sides show the foil walls. 512 px for 1 m. */
 export function honeycombTextures() {
   const S = 512;
   const [c, g] = canvas(S, S);
   const [b, gb] = canvas(S, S);
-  g.fillStyle = '#B9BDBF'; g.fillRect(0, 0, S, S);
+  const [sd, gs] = canvas(S, S);
+  g.fillStyle = '#C9CDD0'; g.fillRect(0, 0, S, S);
   gb.fillStyle = '#fff'; gb.fillRect(0, 0, S, S);
-  const R = 14, w = R * Math.sqrt(3);
+  const R = 11, w = R * Math.sqrt(3);
+  const r = noiseRng(17);
   for (let row = -1; row * R * 1.5 < S + R; row++) {
     for (let col = -1; col * w < S + w; col++) {
       const x = col * w + (row % 2 ? w / 2 : 0), y = row * R * 1.5;
-      const hex = (ctx) => { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx[i ? 'lineTo' : 'moveTo'](x + R * Math.cos(a), y + R * Math.sin(a)); } ctx.closePath(); };
-      hex(g); g.fillStyle = '#8F9497'; g.fill(); g.lineWidth = 2.2; g.strokeStyle = '#D6D9DA'; g.stroke();
-      hex(gb); gb.fillStyle = '#3a3a3a'; gb.fill(); gb.lineWidth = 2.2; gb.strokeStyle = '#fff'; gb.stroke();
+      const hex = (ctx, k) => { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx[i ? 'lineTo' : 'moveTo'](x + R * k * Math.cos(a), y + R * k * Math.sin(a)); } ctx.closePath(); };
+      // the cell's inside: dark at the back, lit near the rim
+      const gr = g.createRadialGradient(x, y - 2, 1, x, y, R);
+      const d = 40 + r() * 25;
+      gr.addColorStop(0, `rgb(${d},${d + 2},${d + 4})`); gr.addColorStop(1, '#8E9396');
+      hex(g, 0.9); g.fillStyle = gr; g.fill();
+      hex(g, 0.95); g.lineWidth = 1.6; g.strokeStyle = '#E4E7E8'; g.stroke();
+      hex(gb, 0.9); gb.fillStyle = '#1a1a1a'; gb.fill();
     }
   }
-  return { map: tex(c, { repeat: [1, 1] }), bump: tex(b, { srgb: false, repeat: [1, 1] }) };
+  // sides: thin foil walls running into the block, with a faint sheen
+  gs.fillStyle = '#AEB3B6'; gs.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y += 9.5) {
+    gs.fillStyle = `rgba(255,255,255,${0.35 + r() * 0.3})`; gs.fillRect(0, y, S, 1.4);
+    gs.fillStyle = `rgba(40,44,48,${0.25 + r() * 0.2})`; gs.fillRect(0, y + 4, S, 1.2);
+  }
+  return { map: tex(c, { repeat: [1, 1] }), bump: tex(b, { srgb: false, repeat: [1, 1] }), side: tex(sd, { repeat: [1, 1] }) };
+}
+
+/** Brushed steel for the barrier's ballast plates and frame (colour), anisotropic streaks. */
+export function brushedTexture() {
+  const S = 256;
+  const [c, g] = canvas(S, S);
+  g.fillStyle = '#7E8387'; g.fillRect(0, 0, S, S);
+  const r = noiseRng(29);
+  for (let i = 0; i < 900; i++) { const v = r() > 0.5 ? 255 : 0; g.fillStyle = `rgba(${v},${v},${v},${0.03 + r() * 0.05})`; g.fillRect(0, r() * S, S, 0.6 + r() * 1.6); }
+  return tex(c, { repeat: [1, 1] });
 }
 
 /** Yellow/black chevrons for the barrier's sides. */
