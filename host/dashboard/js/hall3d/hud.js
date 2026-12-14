@@ -30,9 +30,10 @@ const signed = (x, d = 0) => { const e = 0.5 * 10 ** -d; x = Math.abs(x) < e ? 0
  * (explanations in tooltips) when the window is narrow or short, so no text is crushed. */
 const CSS = `
 @media (min-width: 761px) {
+  /* denser glass, no backdrop blur: blurring the moving picture behind a card this size cost
+     10 to 15 fps at 1440 x 900 (the compositor re-blurs it every frame) */
   .hall.three .phys.ph3 { width: clamp(300px, 23vw, 360px); pointer-events: auto; border-radius: 3px;
-    backdrop-filter: blur(10px) saturate(1.15); -webkit-backdrop-filter: blur(10px) saturate(1.15);
-    box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+    background: rgba(11, 12, 15, .82); box-shadow: 0 10px 30px rgba(0,0,0,.28); }
   .ph3 .ph-live { grid-template-columns: 104px minmax(0, 1fr); }
   .ph3 .ph-row, .ph3 .ph-row dt, .ph3 .ph-sub { min-width: 0; overflow-wrap: anywhere; }
   .ph3 .ph-dyn { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 10px;

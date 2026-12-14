@@ -64,7 +64,7 @@ export class Hall3D extends Hall {
     this.axHist = [];
     this.body = new Body();
     this.camState = null; this.orbitA = 0.6; this.shotT = 0;
-    this.fps = { dts: [], t0: performance.now(), prev: 0, value: 0, low: 0, high: 0, grace: Infinity, block: [0, 0, 0, 0], backoff: [15e3, 15e3, 15e3, 15e3] };
+    this.fps = { dts: [], t0: performance.now(), prev: 0, value: 0, low: 0, high: 0, grace: Infinity, block: [0, 0, 0, 0], backoff: [15e3, 15e3, 15e3, 40e3] };   // the top level waits longer after a failure: each retry is a visible judder
     this.after = null;                    // the crashed scene, kept until the next test
     this.burnInk = '#F1F1EC';
     try {
@@ -325,10 +325,12 @@ export class Hall3D extends Hall {
   grace(ms) { this.fps.grace = Math.max(this.fps.grace === Infinity ? 0 : this.fps.grace, performance.now() + ms); this.fps.dts.length = 0; }
 
   /**
-   * Adaptive quality. Per one-second window, the frame rate from the trimmed mean frame
-   * time (the slowest 10 % of frames dropped, so one hitch doesn't count). Two slow windows
-   * step down; four fast ones step back up, unless that level failed recently (it then
-   * waits 15 s, doubling each time it fails again, up to 2 min). Never below the stage's floor.
+   * Adaptive quality. Per one-second window: the mean frame rate and the share of frames that
+   * missed the display (over 20 ms). A window is slow below 55 fps or with more than 8 % of
+   * frames late (a steady 10 % late is a visible judder at 60 Hz, though a trimmed mean hides
+   * it); fast above 58.5 fps with under 2 % late. Two slow windows step down; four fast ones
+   * step back up, unless that level failed recently (it then waits 15 s, doubling each time
+   * it fails again, up to 2 min; the top level waits 40 s first). Never below the stage's floor.
    */
   measure(now) {
     const f = this.fps;
@@ -338,12 +340,13 @@ export class Hall3D extends Hall {
     if ((this.seq && !['impact', 'wait'].includes(this.seq.phase)) || now < f.grace) { f.dts.length = 0; f.t0 = now; return; }
     if (dt > 0 && dt < 250) f.dts.push(dt);
     if (now - f.t0 < 1000 || f.dts.length < 10) return;
-    const d = f.dts.slice().sort((x, y) => x - y);
-    const keep = d.slice(0, Math.max(1, Math.floor(d.length * 0.9)));
-    f.value = 1000 / (keep.reduce((x, y) => x + y, 0) / keep.length);
+    const d = f.dts;
+    f.value = 1000 / (d.reduce((x, y) => x + y, 0) / d.length);
+    f.late = d.filter((x) => x > 20).length / d.length;
     f.dts.length = 0; f.t0 = now;
     const st = this.stage, q = st.quality;
-    if (f.value < 49) { f.low++; f.high = 0; } else if (f.value > 57) { f.high++; f.low = 0; } else { f.low = 0; f.high = 0; }
+    const slow = f.value < 55 || f.late > 0.08, fast = f.value > 58.5 && f.late < 0.02;
+    if (slow) { f.low++; f.high = 0; } else if (fast) { f.high++; f.low = 0; } else { f.low = 0; f.high = 0; }
     if (f.low >= 2 && q > st.qFloor) {
       f.block[q] = now + f.backoff[q];
       f.backoff[q] = Math.min(120e3, f.backoff[q] * 2);
@@ -890,7 +893,13 @@ export class Hall3D extends Hall {
       const p = clamp((now - s.pt) / 1000 / 1.9, 0, 1);
       this.simulate(0, now);
       this.heroCamera(s, ease(p));
-      this.stage.render();
+      // under the rising resin the depth of field, the ambient occlusion and the floor's contact
+      // reflection are lost detail, and they are what pushed these frames past 16 ms: off for
+      // the flood (the cut to the hero shot hides the change)
+      const st = this.stage, dof = st.dof.enabled, mir = st.mirror.enabled, ao = st.gtao.enabled, refl = st.floorRefl.uReflOn.value;
+      st.dof.enabled = false; st.mirror.enabled = false; st.gtao.enabled = false; st.floorRefl.uReflOn.value = 0;
+      st.render();
+      st.dof.enabled = dof; st.mirror.enabled = mir; st.gtao.enabled = ao; st.floorRefl.uReflOn.value = refl;
       this.compose(s);
     }
     const before = s.phase;
