@@ -117,6 +117,8 @@ The recorder itself also removes `.tmp` leftovers when it starts, then continues
 
 [`image/snippets/slm.amber`](../image/snippets/slm.amber) declares five components with dependencies: `amber-verify` (runs once), then `amber-vehicle-sim`, `amber-recorder`, `amber-edr-mgr` and `amber-decoy`. Each one waits for the previous one to be really ready: the shared-memory object, then `/data/edr/pubkey` (written before the recorder arms), then `/dev/edr`. SLM restarts the simulator, the recorder and edr-mgr if they die (`<SLM:repair>restart</SLM:repair>`). Each component has an explicit user, groups and secpol type, so nothing Amber runs is root.
 
+<!-- TODO(integrate): when the raw evidence disk lands, add the root one-shot component that mounts it on /data/edr before amber-verify (amber-edr-disk / amber-edr-mount in image/snippets/slm.amber), the recorder start wrapper that refuses to start unless /data/edr is the mounted evidence disk, and adjust "nothing Amber runs is root" accordingly. -->
+
 ## Host side
 
 | Program | Role |
