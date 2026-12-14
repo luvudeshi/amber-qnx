@@ -40,6 +40,7 @@ static plat_ticker_t tk;
 static volatile int pending_scenario = -1;    /* set by telemetry thread */
 static volatile int cur_scenario = SCN_IDLE;
 static volatile int cur_crashed;
+static volatile float cur_yaw_dps;   /* model yaw rate, not in the record */
 
 static int parse_scenario(const char *s)
 {
@@ -65,13 +66,14 @@ static int fmt_telemetry(char *buf, size_t n)
     return snprintf(buf, n,
         "{\"type\":\"tel\",\"plat\":\"%s\",\"t\":%u,\"v\":%.2f,\"ax\":%.3f,\"ay\":%.3f,"
         "\"thr\":%.1f,\"steer\":%.1f,\"brake\":%u,\"belt\":%u,\"abs\":%u,"
-        "\"scn\":\"%s\",\"crashed\":%d,"
+        "\"yaw_rate_dps\":%.1f,\"scn\":\"%s\",\"crashed\":%d,"
         "\"rec\":{\"state\":%u,\"events\":%u,\"on_time\":%u,\"late\":%u,\"failed\":%u,"
         "\"last_seq\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u,"
         "\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u},"
         "\"sim\":{\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u}}\n",
         plat_name(), s.t_ms, s.speed_kmh, s.accel_long_g, s.accel_lat_g,
         s.throttle_pct, s.steering_deg, s.brake_on, s.belt_driver, s.abs_active,
+        (double)cur_yaw_dps,
         scenario_name(cur_scenario), cur_crashed,
         r.state, r.events, r.commits_on_time, r.commits_late, r.commits_failed,
         r.last_seq, r.samples_seen, r.samples_overrun, r.heartbeat,
@@ -274,6 +276,7 @@ int main(int argc, char **argv)
         vbus_publish(bus, &s);
         cur_scenario = v.id;
         cur_crashed = v.crashed;
+        cur_yaw_dps = v.yaw_rate_dps;
         bus->scenario = (uint32_t)v.id;
     }
 }

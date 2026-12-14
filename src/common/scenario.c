@@ -31,6 +31,16 @@ static const scn_def_t DEFS[SCN_COUNT] = {
 #define REBOUND_FRACTION  0.03f
 #define POST_CRASH_COAST_MS 500u
 
+/* hard-brake swerve and frontal evasive steer (steering-wheel degrees) */
+#define SWERVE_T0              6050u
+#define SWERVE_MS              1300u
+#define SWERVE_DEG             40.0f
+#define HEADING_GAIN           3.0f   /* driver: steering degrees per degree of heading */
+#define FRONTAL_STEER_T0       6450u
+#define FRONTAL_STEER_RAMP_MS  300.0f
+#define FRONTAL_STEER_DEG      30.0f
+#define LAT_LAG                0.07996f  /* 1 - exp(-10 ms / 120 ms) */
+
 static const char *NAMES[SCN_COUNT] = {
     "idle", "highway", "hard-brake", "rear-end", "frontal", "pothole",
 };
@@ -80,6 +90,11 @@ void vehicle_set_scenario(vehicle_t *v, scenario_id_t id)
     v->pulse_start_ms = 0;   /* 0 = no impact/jolt pulse yet in this scenario */
     v->crash_end_ms = 0;
     v->airbag_lamp = DEFS[id].lamp;
+    v->heading_deg = 0.0f;   /* each scenario starts straight down its lane */
+    if (!moving) {
+        v->lat_g = 0.0f;
+        v->yaw_rate_dps = 0.0f;
+    }
 }
 
 void vehicle_set_airbag_lamp(vehicle_t *v, int on)
@@ -111,6 +126,45 @@ static float clampf(float x, float lo, float hi)
     return x < lo ? lo : x > hi ? hi : x;
 }
 
+#define DEG_F (PI_F / 180.0f)
+
+/* Steady-state lateral acceleration (g) of the kinematic bicycle model for a
+ * steering-wheel angle (degrees, + = left) at a speed (km/h). */
+static float bicycle_lat_g(float steer_deg, float kmh)
+{
+    float vms = kmh / 3.6f;
+    float delta = steer_deg / AMBER_STEER_RATIO * DEG_F;   /* road-wheel angle */
+    return vms * vms * tanf(delta) / AMBER_WHEELBASE_M / AMBER_G;
+}
+
+/* The steering-wheel angle (degrees) a driver needs for a lateral
+ * acceleration (g) at a speed: the bicycle model inverted. */
+static float steer_for_lat_g(float lat_g, float kmh)
+{
+    float vms = kmh / 3.6f;
+    if (vms < 5.0f)
+        vms = 5.0f;
+    return atanf(lat_g * AMBER_G * AMBER_WHEELBASE_M / (vms * vms)) / DEG_F * AMBER_STEER_RATIO;
+}
+
+/* Highway: a lane change (3.5 m) to the left at 4-8 s and back to the right
+ * at 12-16 s of every 16 s. The driver asks for a full sine of lateral
+ * acceleration over 4 s, which moves the car one lane across and leaves the
+ * heading straight again. */
+#define LANE_M          3.5f
+#define LANE_CHANGE_MS  4000.0f
+static float highway_lat_g(uint32_t tau)
+{
+    uint32_t ph = tau % 16000u;
+    float dir;
+    if (ph >= 4000u && ph < 8000u)        { dir = 1.0f;  ph -= 4000u; }
+    else if (ph >= 12000u)                { dir = -1.0f; ph -= 12000u; }
+    else                                  return 0.0f;
+    float T = LANE_CHANGE_MS / 1000.0f;
+    float A = LANE_M * 2.0f * PI_F / (T * T);              /* m/s^2 */
+    return dir * A / AMBER_G * sinf(2.0f * PI_F * (float)ph / LANE_CHANGE_MS);
+}
+
 void vehicle_step(vehicle_t *v, edr_sample_t *out)
 {
     v->t_ms += AMBER_SAMPLE_MS;
@@ -124,20 +178,34 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
 
     switch (v->id) {
     case SCN_HIGHWAY:
-        steer = 4.0f * sinf(2.0f * PI_F * (float)tau / 8000.0f);
+        steer = steer_for_lat_g(highway_lat_g(tau), v->speed_kmh);
         break;
     case SCN_HARD_BRAKE:
         if (tau >= 6000 && tau < 7600) { brake = 1; brake_g = 0.85f; }
         else if (tau >= 7600)            target = (tau < 10000) ? 32.0f : 60.0f;
+        /* evasive swerve while braking (ABS keeps the car steerable): left,
+         * then right, then the driver straightens up on the heading */
+        if (tau >= SWERVE_T0 && tau < SWERVE_T0 + SWERVE_MS)
+            steer = SWERVE_DEG * sinf(2.0f * PI_F * (float)(tau - SWERVE_T0) / SWERVE_MS);
+        else if (tau >= SWERVE_T0 + SWERVE_MS)
+            steer = clampf(-HEADING_GAIN * v->heading_deg, -30.0f, 30.0f);
         break;
     case SCN_REAR_END:
         if (tau >= 6000) { brake = 1; brake_g = 0.8f; }
         break;
     case SCN_FRONTAL:
-        if (tau >= 6300) steer = clampf((float)(tau - 6300) / 300.0f, 0.0f, 1.0f) * 15.0f;
+        /* late evasive steer to the left, after the brakes are already on */
+        if (tau >= FRONTAL_STEER_T0)
+            steer = clampf((float)(tau - FRONTAL_STEER_T0) / FRONTAL_STEER_RAMP_MS, 0.0f, 1.0f) *
+                    FRONTAL_STEER_DEG;
         if (tau >= 6450) { brake = 1; brake_g = 0.9f; }
         break;
     case SCN_POTHOLE:
+        /* the wheel hitting the pothole kicks the steering briefly */
+        if (tau >= 6000 && tau < 6250)
+            steer = 6.0f * sinf(2.0f * PI_F * (float)(tau - 6000) / 125.0f) *
+                    (1.0f - (float)(tau - 6000) / 250.0f);
+        break;
     case SCN_IDLE:
     default:
         break;
@@ -199,7 +267,24 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
     if (v->speed_kmh < 0.0f)
         v->speed_kmh = 0.0f;
 
-    float lat_g = v->speed_kmh > 1.0f ? steer * v->speed_kmh * 0.0002f : 0.0f;
+    /* lateral: bicycle model, friction circle, first-order lag. No grip is
+     * left over during an impact pulse, and the model stops after a crash. */
+    float lat_target = 0.0f;
+    if (!v->crashed && !v->pulse_active && v->speed_kmh > 1.0f) {
+        float avail = AMBER_TYRE_MU * AMBER_TYRE_MU - a_g * a_g;
+        avail = avail > 0.0f ? sqrtf(avail) : 0.0f;
+        lat_target = clampf(bicycle_lat_g(steer, v->speed_kmh), -avail, avail);
+    }
+    if (v->crashed || v->pulse_active)
+        v->lat_g *= 0.7f;   /* the barrier stops the turn within a few samples */
+    else
+        v->lat_g += (lat_target - v->lat_g) * LAT_LAG;
+    if (v->speed_kmh <= 1.0f)
+        v->lat_g = 0.0f;
+    float lat_g = v->lat_g;
+    float vms = v->speed_kmh / 3.6f;
+    v->yaw_rate_dps = vms > 0.3f ? lat_g * AMBER_G / vms / DEG_F : 0.0f;
+    v->heading_deg += v->yaw_rate_dps * (AMBER_SAMPLE_MS / 1000.0f);
 
     memset(out, 0, sizeof(*out));
     out->t_ms = v->t_ms;

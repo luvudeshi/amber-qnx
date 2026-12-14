@@ -145,5 +145,47 @@ int main(void)
     CHECK_MSG(max_step < 0.2f, "speed step %.2f km/h in one sample", max_step);
     CHECK_MSG(!fired, "slowing to the frontal speed must not trigger");
     CHECK_MSG(s.speed_kmh > 89.0f && s.speed_kmh < 91.0f, "speed %.1f km/h before braking", s.speed_kmh);
+
+    /* lateral dynamics: bicycle model inside the friction circle, yaw rate =
+     * lateral acceleration / speed, and each scenario's manoeuvre */
+    for (int id = SCN_HIGHWAY; id < SCN_COUNT; id++) {
+        vehicle_init(&v, 42);
+        vehicle_set_scenario(&v, (scenario_id_t)id);
+        float st_max = 0, st_min = 0, ay_max = 0, ay_min = 0, y = 0, y_max = 0, y_impact = 0;
+        int abs_while_steering = 0;
+        for (int i = 0; i < 1600; i++) {
+            vehicle_step(&v, &s);
+            float vms = s.speed_kmh / 3.6f;
+            CHECK_MSG(s.accel_lat_g * s.accel_lat_g + (v.crashed || v.pulse_active ? 0.0f :
+                      s.accel_long_g * s.accel_long_g) <= 1.0f + 0.03f,
+                      "%s: outside the friction circle at %u ms", scenario_name(id), s.t_ms);
+            if (vms > 1.0f)
+                CHECK_MSG(fabsf(v.yaw_rate_dps - s.accel_lat_g * AMBER_G / vms * 57.29578f) < 0.05f,
+                          "%s: yaw rate %.2f deg/s at %u ms", scenario_name(id), v.yaw_rate_dps, s.t_ms);
+            if (s.steering_deg > st_max) st_max = s.steering_deg;
+            if (s.steering_deg < st_min) st_min = s.steering_deg;
+            if (s.accel_lat_g > ay_max) ay_max = s.accel_lat_g;
+            if (s.accel_lat_g < ay_min) ay_min = s.accel_lat_g;
+            if (s.abs_active && fabsf(s.steering_deg) > 20.0f) abs_while_steering = 1;
+            y += vms * sinf(v.heading_deg * 0.0174533f) * 0.01f;
+            if (fabsf(y) > y_max) y_max = fabsf(y);
+            if (v.pulse_active && y_impact == 0.0f) y_impact = y;
+        }
+        if (id == SCN_HIGHWAY) {          /* 3.5 m to the left lane and back */
+            CHECK_MSG(ay_max > 0.12f && ay_max < 0.16f && ay_min < -0.12f, "highway ay %.3f/%.3f", ay_max, ay_min);
+            CHECK_MSG(fabsf(y_max - 3.5f) < 0.3f && fabsf(y) < 0.3f && fabsf(v.heading_deg) < 0.5f,
+                      "highway lane change %.2f m, back to %.2f m, heading %.2f deg", y_max, y, v.heading_deg);
+        } else if (id == SCN_HARD_BRAKE) { /* swerve left then right under ABS */
+            CHECK_MSG(st_max > 30.0f && st_min < -30.0f, "hard-brake steer %.0f/%.0f", st_max, st_min);
+            CHECK_MSG(ay_max > 0.4f && ay_min < -0.2f, "hard-brake ay %.2f/%.2f", ay_max, ay_min);
+            CHECK(abs_while_steering);
+            CHECK_MSG(fabsf(v.heading_deg) < 2.0f, "hard-brake heading %.1f deg after", v.heading_deg);
+        } else if (id == SCN_FRONTAL) {    /* late evasive steer to the left */
+            CHECK_MSG(st_max >= 29.9f && ay_max > 0.4f && ay_max < 0.45f, "frontal steer %.0f ay %.2f", st_max, ay_max);
+            CHECK_MSG(y_impact > 1.0f && y_impact < 2.0f, "frontal swerve %.2f m at impact", y_impact);
+        } else if (id == SCN_REAR_END) {
+            CHECK(ay_max == 0.0f && ay_min == 0.0f);
+        }
+    }
     CHECK_DONE();
 }

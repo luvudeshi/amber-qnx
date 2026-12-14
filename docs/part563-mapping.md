@@ -54,7 +54,7 @@ Legend: **Recorded** means the element is in the sealed record. **Partial** mean
 | Lateral acceleration | `accel_lat_g`, pre-crash only (in `pre[]` and `pre10[]`). Part 563 asks for it during the crash pulse. | Partial |
 | Longitudinal acceleration | `accel_long_g`, pre-crash only. During the pulse only the delta-V derived from it is kept. | Partial |
 | ABS activity | `abs_active` in every sample (the simulator sets it while braking at 0.8 g or more above 15 km/h) | Recorded |
-| Steering input | `steering_deg` (+ = left) in every sample | Recorded |
+| Steering input | `steering_deg` (+ = left, steering-wheel degrees) in every sample. In the simulator the lateral acceleration follows from it through a kinematic bicycle model (wheelbase 2.7 m, steering ratio 15:1, tyre friction circle mu 1.0 shared with braking, 0.12 s lag): highway lane changes, a left-right swerve under ABS in hard-brake, a late evasive steer in frontal. The yaw rate (lateral acceleration / speed) goes to the dashboard telemetry only, not to the record | Recorded |
 | Stability control | Not modelled | Not recorded |
 | Engine RPM | Not modelled | Not recorded |
 | Normal acceleration, vehicle roll angle | Not modelled | Not recorded |
