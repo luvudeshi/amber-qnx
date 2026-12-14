@@ -297,6 +297,9 @@ function fontsCss() {
 const TYPES = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain', '.md': 'text/plain',
+  // 3D view: vendored three.js decoders and assets
+  '.wasm': 'application/wasm', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.glb': 'model/gltf-binary', '.hdr': 'application/octet-stream', '.json': 'application/json',
 };
 const SCENARIOS = new Set(['idle', 'highway', 'hard-brake', 'rear-end', 'frontal', 'pothole']);
 
