@@ -22,7 +22,10 @@
  *   AMBER_TEL=host:port      telemetry source        (default 127.0.0.1:5555)
  *   AMBER_HTTP=port          dashboard port          (default 8563)
  *   AMBER_VERIFY="cmd ..."   command printing edr-verify JSON
- *                            (default: edr-verify on the QEMU target via host/qemu/target.sh)
+ *                            (default: edr-verify on the QEMU target via host/qemu/target.sh;
+ *                            on the hardened image, where /system/etc/amber/pubkey
+ *                            exists, /system/bin/edr-verify -K -k against that
+ *                            pinned key, so a replaced /data/edr/pubkey fails)
  *   AMBER_SECURITY_CMD="cmd"  shell command printing decoy log lines
  *                            (default: slog2info on the QEMU target, only when
  *                            AMBER_VERIFY is not set)
@@ -55,7 +58,16 @@ const STATIC = path.join(HERE, 'dashboard');
 const [TEL_HOST, TEL_PORT] = (process.env.AMBER_TEL || '127.0.0.1:5555').split(':');
 const HTTP_PORT = Number(process.env.AMBER_HTTP || 8563);
 const TARGET_SH = path.join(HERE, 'qemu', 'target.sh');
-const VERIFY = process.env.AMBER_VERIFY || `${TARGET_SH} ssh /data/bin/edr-verify -d /data/edr -j`;
+// On the target: the hardened image pins the recorder key in its signed
+// /system, so check against that copy (and the verifier there), not the
+// store's own /data/edr/pubkey. The open image has no such file.
+const REMOTE_VERIFY = 'k=/system/etc/amber/pubkey; if [ -r $k ]; then exec /system/bin/edr-verify -d /data/edr -K -k $k -j; ' +
+  'else exec /data/bin/edr-verify -d /data/edr -j; fi';
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+// VERIFY is a shell command line (the AI reader runs it with a shell);
+// VERIFY_ARGV is the same command for execFile.
+const VERIFY = process.env.AMBER_VERIFY || `${shq(TARGET_SH)} ssh ${shq(REMOTE_VERIFY)}`;
+const VERIFY_ARGV = process.env.AMBER_VERIFY ? process.env.AMBER_VERIFY.split(/\s+/) : [TARGET_SH, 'ssh', REMOTE_VERIFY];
 const READER = path.join(HERE, 'edr-reader', 'reader.mjs');
 const SECURITY_CMD = process.env.AMBER_SECURITY_CMD || null;
 const SECURITY_ON_TARGET = !process.env.AMBER_VERIFY;
@@ -115,7 +127,7 @@ function sendCommand(cmd) {
 /* ---------------- records ---------------- */
 function runVerify() {
   return new Promise((resolve) => {
-    const [cmd, ...args] = VERIFY.split(/\s+/);
+    const [cmd, ...args] = VERIFY_ARGV;
     execFile(cmd, args, { timeout: 15000, maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
       // edr-verify exits 1 when a record fails: still valid JSON we want
       const text = stdout.toString().trim();
