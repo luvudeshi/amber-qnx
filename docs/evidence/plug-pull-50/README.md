@@ -2,6 +2,8 @@
 
 50 power cuts during a frontal crash, on the raw evidence disk (qnx6, mounted `sync=mandatory,icheck=enable`; QEMU drive `format=raw,cache=directsync,aio=threads`). The disk was formatted fresh before run 1, and the record chain then grew across all 50 runs.
 
+**Recorder it ran on.** The repository was at commit e93624b (`meta.json`), with the recorder and record store as of 0ab443c. That recorder wrote record format version 2 (19,916 bytes) and used the earlier time zero. It predates the Part 563 time zero (c257e1b), the per-tick counters (9dd9344) and record format version 3 (6a9ce49), so this campaign is kept as published and not re-scored. The campaign on the current recorder is [plug-pull-20-v3](../plug-pull-20-v3/).
+
 ```
 runs=50 corrupt=0 absent=0 pre_only=14 full=36 phase1_on_time=39 phase1_late=0 phase1_none=11
 harness_errors=0

@@ -2,6 +2,8 @@
 
 20 power cuts during a frontal crash, on the raw evidence disk (qnx6, mounted `sync=mandatory,icheck=enable`; QEMU drive `format=raw,cache=directsync,aio=threads`). This is the first campaign with the recorder that syncs each `commit.log` line after the commit (9485292). It continued the record chain already on the disk (newest seq 57 at the start), so its records are seq 58 to 77.
 
+**Recorder it ran on.** The repository was at commit 62859f0 (`meta.json`), with the recorder and record store as of 9485292. That recorder wrote record format version 2 (19,916 bytes) and used the earlier time zero. It predates the Part 563 time zero (c257e1b), the per-tick counters (9dd9344) and record format version 3 (6a9ce49), so this campaign is kept as published and not re-scored. The campaign on the current recorder is [plug-pull-20-v3](../plug-pull-20-v3/).
+
 ```
 runs=20 corrupt=0 absent=0 pre_only=3 full=17 phase1_on_time=20 phase1_late=0 phase1_none=0
 harness_errors=0

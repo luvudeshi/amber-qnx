@@ -1,0 +1,41 @@
+{
+  "runs_planned": 20,
+  "runs_done": 20,
+  "runs_scored": 20,
+  "harness_errors": 5,
+  "attempts": 25,
+  "sessions": [
+    {
+      "session": 1,
+      "runs_done": 20,
+      "runs_scored": 15,
+      "harness_errors": 5,
+      "fresh_disk_at_start": true,
+      "store_newest_seq_at_start": 0,
+      "git_commit": "07568e8a3958b0d6384a592c45e37626d3fca4d5"
+    },
+    {
+      "session": 2,
+      "runs_done": 5,
+      "runs_scored": 5,
+      "harness_errors": 0,
+      "fresh_disk_at_start": false,
+      "store_newest_seq_at_start": 15,
+      "git_commit": "093651a18a4950c43ddc0a332fbdcf4d6f9aa8f9"
+    }
+  ],
+  "kill_delay_rule": "plug-pull.sh: 0..400 ms after CRASH_START on the serial console, then kill -9 QEMU",
+  "scenario": "frontal",
+  "disk": "raw qnx6, sync=mandatory, icheck=enable",
+  "qemu_drive": "format=raw,cache=directsync,aio=threads",
+  "record_format": 3,
+  "boot_check": "edr-verify -c -K",
+  "fresh_disk_at_start": true,
+  "store_newest_seq_at_start": 0,
+  "dry_run": false,
+  "git_commit": "07568e8a3958b0d6384a592c45e37626d3fca4d5",
+  "image_built_at": "07568e8",
+  "git_dirty": false,
+  "finished_utc": "2026-12-14",
+  "published_order": 4
+}

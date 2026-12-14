@@ -1,0 +1,26 @@
+session,run,verdict,phase1,phase1_console,crash_seq,boot_verify,trigger,note
+1,001,pre-only,ON_TIME,ON_TIME,1,PASS phase-1 intact,telemetry,
+1,002,pre-only,ON_TIME,ON_TIME,2,PASS phase-1 intact,telemetry,
+1,003,full,ON_TIME,ON_TIME,3,PASS full intact,telemetry,
+1,004,full,ON_TIME,ON_TIME,4,PASS full intact,telemetry,
+1,005,harness-error,,,,,,host asleep: plug-pull.sh did not see CRASH_START within its wait (the VM was frozen)
+1,006,pre-only,ON_TIME,ON_TIME,5,PASS phase-1 intact,telemetry,
+1,007,pre-only,ON_TIME,ON_TIME,6,PASS phase-1 intact,telemetry,
+1,008,pre-only,ON_TIME,ON_TIME,7,PASS phase-1 intact,telemetry,
+1,009,pre-only,ON_TIME,ON_TIME,8,PASS phase-1 intact,telemetry,
+1,010,harness-error,,,,,,host asleep: plug-pull.sh did not see CRASH_START within its wait (the VM was frozen)
+1,011,pre-only,ON_TIME,ON_TIME,9,PASS phase-1 intact,telemetry,
+1,012,harness-error,,,,,,host asleep: plug-pull.sh did not see CRASH_START within its wait (the VM was frozen)
+1,013,harness-error,,,,,,host asleep: plug-pull.sh did not see CRASH_START within its wait (the VM was frozen)
+1,014,pre-only,ON_TIME,ON_TIME,10,PASS phase-1 intact,telemetry,
+1,015,full,ON_TIME,ON_TIME,11,PASS full intact,telemetry,
+1,016,pre-only,ON_TIME,ON_TIME,12,PASS phase-1 intact,telemetry,
+1,017,harness-error,,,,,,host asleep: plug-pull.sh did not see CRASH_START within its wait (the VM was frozen)
+1,018,pre-only,ON_TIME,ON_TIME,13,PASS phase-1 intact,telemetry,
+1,019,full,ON_TIME,ON_TIME,14,PASS full intact,telemetry,
+1,020,full,ON_TIME,ON_TIME,15,PASS full intact,telemetry,
+2,001,full,ON_TIME,ON_TIME,16,PASS full intact,telemetry,
+2,002,full,ON_TIME,ON_TIME,17,PASS full intact,telemetry,
+2,003,full,ON_TIME,ON_TIME,18,PASS full intact,telemetry,
+2,004,pre-only,ON_TIME,ON_TIME,19,PASS phase-1 intact,telemetry,
+2,005,full,ON_TIME,ON_TIME,20,PASS full intact,telemetry,
