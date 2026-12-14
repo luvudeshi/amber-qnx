@@ -29,25 +29,73 @@
 static recorder_t rec;
 static edr_sample_t batch[64];
 
-static uint32_t next_ignition_cycle(const char *dir)
+/*
+ * Ignition cycle (a Part 563 data element): counted once per boot, not once per
+ * process start, so an SLM restart of the recorder keeps the current cycle.
+ * The per-boot marker lives in RAM (/dev/shmem on QNX), so it is gone after a
+ * power cycle. A marker that is not ours (another user pre-created it in the
+ * shared directory) is ignored, and the cycle is counted as new.
+ */
+#ifdef __QNX__
+#define BOOT_MARKER_DIR "/dev/shmem"
+#else
+#define BOOT_MARKER_DIR "/tmp"
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
+static int marker_is_ours(const char *m)
 {
-    char path[512];
+    struct stat st;
+    if (lstat(m, &st) != 0 || S_ISLNK(st.st_mode))
+        return 0;
+    int fd = open(m, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    int ok = fstat(fd, &st) == 0 && st.st_uid == geteuid() && !S_ISDIR(st.st_mode);
+    close(fd);
+    return ok;
+}
+
+static uint32_t ignition_cycle(const char *dir, int *same_boot)
+{
+    char path[512], marker[256], buf[16];
+    uint32_t h = 2166136261u;                      /* FNV-1a of the store path */
+    for (const char *p = dir; *p; p++)
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    snprintf(marker, sizeof marker, BOOT_MARKER_DIR "/amber_ign_%u_%08x",
+             (unsigned)geteuid(), (unsigned)h);
     snprintf(path, sizeof path, "%s/ignition", dir);
+
     unsigned v = 0;
-    FILE *f = fopen(path, "r");
-    if (f) {
-        if (fscanf(f, "%u", &v) != 1)
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        buf[n > 0 ? n : 0] = 0;
+        if (sscanf(buf, "%u", &v) != 1)
             v = 0;
-        fclose(f);
+        close(fd);
     }
+    *same_boot = v > 0 && marker_is_ours(marker);
+    if (*same_boot)
+        return v;                                  /* restarted within this boot */
+
     v++;
-    f = fopen(path, "w");
-    if (f) {
-        fprintf(f, "%u\n", v);
-        fflush(f);
-        fsync(fileno(f));
-        fclose(f);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        int len = snprintf(buf, sizeof buf, "%u\n", v);
+        if (write(fd, buf, (size_t)len) != len)
+            fprintf(stderr, "edr-recorder: cannot write %s\n", path);
+        fsync(fd);
+        close(fd);
     }
+    unlink(marker);                                /* fails for a foreign one */
+    fd = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd >= 0)
+        close(fd);
+    else
+        fprintf(stderr, "edr-recorder: boot marker %s: %s\n", marker, strerror(errno));
     return v;
 }
 
@@ -81,6 +129,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* records and the public key end up 0440, ignition 0600, commit.log 0640:
+     * group edr (edr-mgr) may read, nobody but the recorder may write */
+    umask(027);
     mkdir(dir, 0750);
 
     int rc = plat_rt_setup(prio, 1);
@@ -91,11 +142,18 @@ int main(int argc, char **argv)
     if (removed)
         fprintf(stderr, "edr-recorder: removed %d interrupted commit(s)\n", removed);
 
-    rc = recorder_open(&rec, dir, next_ignition_cycle(dir));
+    int same_boot = 0;
+    uint32_t cycle = ignition_cycle(dir, &same_boot);
+    rc = recorder_open(&rec, dir, cycle);
     if (rc != 0) {
         fprintf(stderr, "edr-recorder: open %s: %s\n", dir, strerror(-rc));
         return 1;
     }
+    /* keep space for EDR_RESERVE_RECORDS files even if the partition fills up */
+    rc = edr_store_reserve(dir, EDR_RESERVE_RECORDS);
+    if (rc != 0)
+        fprintf(stderr, "edr-recorder: space reserve: %s (have %lld bytes)\n", strerror(-rc),
+                (long long)edr_store_reserve_bytes(dir));
 
     vehicle_bus_t *bus;
     while (!(bus = vbus_open(0)))
@@ -110,7 +168,8 @@ int main(int argc, char **argv)
         return 1;
     }
     fprintf(stderr, "edr-recorder: armed on %s, priority %d, dir %s, next seq %u, "
-            "ignition cycle %u\n", plat_name(), prio, dir, rec.next_seq, rec.ignition_cycle);
+            "ignition cycle %u%s\n", plat_name(), prio, dir, rec.next_seq, rec.ignition_cycle,
+            same_boot ? " (restarted in the same boot)" : "");
 
     for (;;) {
         plat_ticker_wait(&tk);
@@ -148,6 +207,11 @@ int main(int argc, char **argv)
                     crc ? strerror(-crc) : phase == EDR_PHASE_PRE
                         ? (on_time ? "within deadline" : "LATE") : "ok");
             log_commit(dir, rec.rec.seq, phase, us, on_time, crc);
+            if (crc == 0 && phase == EDR_PHASE_FULL &&
+                edr_store_reserve_bytes(dir) < (off_t)EDR_RESERVE_RECORDS * EDR_RECORD_SIZE)
+                fprintf(stderr, "edr-recorder: the evidence partition is full: record %u "
+                        "used the space reserve (%lld bytes left)\n", rec.rec.seq,
+                        (long long)edr_store_reserve_bytes(dir));
         }
         rec.st.heartbeat++;
         vbus_rec_store(bus, &rec.st);

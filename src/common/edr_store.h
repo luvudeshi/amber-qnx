@@ -20,11 +20,37 @@
 #include <stdint.h>
 #include "edr_record.h"
 
-#define EDR_MAX_RECORDS 4096
+#include <sys/types.h>
+
+#define EDR_MAX_RECORDS 4096    /* seq range of a store: 1..EDR_MAX_RECORDS */
+
+/* Space reserve: <dir>/.reserve holds EDR_RESERVE_RECORDS files' worth of
+ * real (allocated) blocks. If a commit fails with ENOSPC because something
+ * else filled the partition, edr_store_commit() gives back EDR_RESERVE_STEP
+ * files' worth and retries once. */
+#define EDR_RESERVE_NAME    ".reserve"
+#define EDR_RESERVE_RECORDS 16
+#define EDR_RESERVE_STEP    3
 
 /* Write record r as event_<seq>_pre.edr or event_<seq>_full.edr, chosen by
- * EDR_FLAG_PRE / EDR_FLAG_FULL. Returns 0 or -errno. */
+ * EDR_FLAG_PRE / EDR_FLAG_FULL. Refuses (-EEXIST) to replace an existing file
+ * and (-ERANGE) a seq outside 1..EDR_MAX_RECORDS. Returns 0 or -errno. */
 int edr_store_commit(const char *dir, const edr_record_t *r);
+
+/* Create/top up <dir>/.reserve to nrecords files. Returns 0 or -errno. */
+int edr_store_reserve(const char *dir, unsigned nrecords);
+off_t edr_store_reserve_bytes(const char *dir);
+
+/* Erase event <seq>: replace each phase file with its tombstone (atomically,
+ * via the commit protocol). Every phase file must verify and be unlocked.
+ * 0, or -ENOENT / -EALREADY (already tombstones) / -EBADMSG (does not
+ * verify) / -EPERM (locked) / -errno. */
+int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub);
+
+/* Parse a record file name: exactly "event_%06u_pre.edr" or
+ * "event_%06u_full.edr" with seq 1..EDR_MAX_RECORDS. Returns 0 and sets *seq
+ * (and *phase if not NULL), or -1. */
+int edr_store_parse_name(const char *name, uint32_t *seq, int *phase);
 
 /* Load a record file. Returns EDR_OK, EDR_ERR_IO or EDR_ERR_SIZE. */
 edr_status_t edr_store_load(const char *path, edr_record_t *out);
@@ -48,7 +74,8 @@ int edr_pubkey_load(const char *file, uint8_t public_key[32]);
 /* Verify every event in dir. Each event needs event_N_pre.edr. event_N_full.edr
  * is optional and must chain to that pre file. A later event chains to full
  * when it exists, otherwise to pre. A missing event number is a gap. A pre-only
- * event is success (phase 1 intact). Calls cb for each file. Returns the
+ * event is success (phase 1 intact). A valid tombstone (EDR_ERASED, an
+ * approved erase) is not a failure. Calls cb for each file. Returns the
  * number of failures (0 = everything verified). */
 typedef void (*edr_verify_cb)(void *ctx, uint32_t seq, const char *path,
                               const edr_record_t *r, edr_status_t st);

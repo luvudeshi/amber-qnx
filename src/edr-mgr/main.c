@@ -8,13 +8,22 @@
  * pid and secpol type) to slogger2. See src/common/edr_mgr_api.h for the
  * client interface.
  *
- *   edr-mgr [-d dir] [-k pubkey] [-m path] [-U uid[:gid]] [-E] [-v]
+ *   edr-mgr [-d dir] [-k pubkey] [-m path] [-U uid[:gid]] [-r gid] [-M gid] [-E] [-v]
  *     -d dir      record directory (default /data/edr)
  *     -k file     pinned recorder public key (default <dir>/pubkey)
  *     -m path     mount point (default /dev/edr)
  *     -U uid:gid  switch to this user after attaching (when started as root)
- *     -E          maintenance mode: DCMD_EDR_ERASE may remove UNLOCKED records
+ *     -r gid      reader group: /dev/edr is 0550 and its files 0440, owner root,
+ *                 group gid (POSIX permissions as a second gate: a type left
+ *                 unrestricted by secpolgenerate still needs the group)
+ *     -M gid      maintenance group: DCMD_EDR_ERASE also needs euid 0 or this
+ *                 group (in addition to edr:erase)
+ *     -E          maintenance mode: DCMD_EDR_ERASE may replace UNLOCKED events
+ *                 with tombstones (needs write access to the record directory)
  *     -v          also print denials on stderr
+ *
+ *   /dev/edr/<seq> is the most complete file of the event: event_<seq>_full.edr,
+ *   or event_<seq>_pre.edr if the pulse was never committed.
  *
  * Launch (secpol image):  on -T edrmgr_t -u <edr uid>:<edr gid> edr-mgr
  *   (edrmgr_t needs: ability nonroot pathspace public_channel; allow_attach
@@ -40,6 +49,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <devctl.h>
@@ -61,7 +71,7 @@ enum { NODE_DIR, NODE_LIST, NODE_REC };
 enum { P_READ, P_EXPORT, P_ERASE, P_COUNT };
 static const char *const perm_names[P_COUNT] = { EDR_PERM_READ, EDR_PERM_EXPORT, EDR_PERM_ERASE };
 
-#define MAX_EXPORT_BYTES (256u * 1024u)    /* a record is 14,312 bytes */
+#define MAX_EXPORT_BYTES (256u * 1024u)    /* a record file is EDR_RECORD_SIZE bytes */
 
 struct edr_ocb {
     iofunc_ocb_t hdr;         /* MUST be first */
@@ -77,8 +87,10 @@ static const char *g_dir = "/data/edr";
 static const char *g_keyfile;
 static uint8_t g_pub[32];
 static int g_have_pub, g_allow_erase, g_verbose;
+static long g_read_gid = -1, g_maint_gid = -1;
 
-static slog2_buffer_t g_log;
+static slog2_buffer_t g_log;              /* start-up, errors, erases     */
+static slog2_buffer_t g_dlog;             /* denials (rate limited)       */
 static secpol_permission_t *g_perm[P_COUNT];
 static uint32_t g_otype;                   /* our type at start-up = object type */
 
@@ -117,17 +129,98 @@ static const char *node_name(int kind, uint32_t seq, char *buf, size_t n)
     return buf;
 }
 
+/*
+ * Denials are rate limited per (client pid, request, reason): the first
+ * DENY_LOG_FIRST are logged, then one summary line at 10, 100, 1000, ...
+ * repeats. A client that hammers /dev/edr (the decoy does, every few
+ * seconds) can therefore not rotate other clients' denials out of the
+ * slog2 buffer. Denials also go to their own buffer ("denials"), so the
+ * start-up line and erase records in "edr_mgr" are never pushed out by them.
+ */
+#define DENY_SLOTS     64
+#define DENY_LOG_FIRST 3
+struct deny_slot { pid_t pid; uint32_t key; unsigned count; time_t first, last; };
+static struct deny_slot g_deny[DENY_SLOTS];
+
+static uint32_t hash_str(uint32_t h, const char *p)
+{
+    for (; *p; p++)
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    return h;
+}
+
+/* Returns the repeat count for this denial (1 = first). */
+static unsigned deny_count(pid_t pid, const char *what, const char *why, time_t *first)
+{
+    uint32_t key = hash_str(hash_str(2166136261u, what), why);
+    time_t now = time(NULL);
+    struct deny_slot *victim = &g_deny[0];
+    for (int i = 0; i < DENY_SLOTS; i++) {
+        struct deny_slot *d = &g_deny[i];
+        if (d->count && d->pid == pid && d->key == key) {
+            d->count++;
+            d->last = now;
+            *first = d->first;
+            return d->count;
+        }
+        if (!d->count || d->last < victim->last)
+            victim = d;                 /* empty, or least recently used */
+        if (!d->count)
+            break;
+    }
+    *victim = (struct deny_slot){ pid, key, 1, now, now };
+    *first = now;
+    return 1;
+}
+
+static int should_log(unsigned n)
+{
+    if (n <= DENY_LOG_FIRST)
+        return 1;
+    while (n % 10 == 0)
+        n /= 10;
+    return n == 1;                      /* 10, 100, 1000, ... */
+}
+
 /* Log a refused request with who asked (pid, euid, secpol type). */
 static void log_refusal(resmgr_context_t *ctp, const char *what, const char *why)
 {
+    time_t first;
+    unsigned n = deny_count(ctp->info.pid, what, why, &first);
+    if (!should_log(n))
+        return;
     int euid = -1;
     struct _client_info *ci = NULL;
     if (iofunc_client_info_ext(ctp, 0, &ci, 0) == EOK && ci) {
         euid = (int)ci->cred.euid;
         iofunc_client_info_ext_free(&ci);
     }
-    LOG(SLOG2_WARNING, "DENIED %s: %s (pid %d euid %d type %u/%s)", what, why,
-        (int)ctp->info.pid, euid, (unsigned)ctp->info.type_id, type_name(ctp->info.type_id));
+    char rep[80] = "";
+    if (n > 1)
+        snprintf(rep, sizeof rep, " [repeat %u in %lds%s]", n, (long)(time(NULL) - first),
+                 n == DENY_LOG_FIRST ? "; now logging at 10, 100, 1000... repeats" : "");
+    slog2f(g_dlog, 0, SLOG2_WARNING, "DENIED %s: %s (pid %d euid %d type %u/%s)%s", what, why,
+           (int)ctp->info.pid, euid, (unsigned)ctp->info.type_id,
+           type_name(ctp->info.type_id), rep);
+    if (g_verbose)
+        fprintf(stderr, "edr-mgr: DENIED %s: %s (pid %d euid %d type %s)%s\n", what, why,
+                (int)ctp->info.pid, euid, type_name(ctp->info.type_id), rep);
+}
+
+/* POSIX gate for erase: euid 0, or the maintenance group (-M). */
+static int in_maint_group(resmgr_context_t *ctp)
+{
+    if (g_maint_gid < 0)
+        return 1;
+    struct _client_info *ci = NULL;
+    int ok = 0;
+    if (iofunc_client_info_ext(ctp, 0, &ci, IOFUNC_CLIENTINFO_GETGROUPS) == EOK && ci) {
+        ok = ci->cred.euid == 0 || ci->cred.egid == (gid_t)g_maint_gid;
+        for (unsigned i = 0; !ok && i < ci->cred.ngroups; i++)
+            ok = ci->cred.grouplist[i] == (gid_t)g_maint_gid;
+        iofunc_client_info_ext_free(&ci);
+    }
+    return ok;
 }
 
 /* The secpol check. Fails closed if the permission could not be looked up. */
@@ -141,7 +234,7 @@ static int check_perm(resmgr_context_t *ctp, int p, const char *what)
     return EPERM;
 }
 
-static int read_file(const char *path, uint8_t **out, size_t *outlen)
+static int read_file(const char *path, uint8_t **out, size_t *outlen, struct stat *stp)
 {
     int fd = open(path, O_RDONLY);
     if (fd < 0)
@@ -170,6 +263,8 @@ static int read_file(const char *path, uint8_t **out, size_t *outlen)
     close(fd);
     *out = buf;
     *outlen = got;
+    if (stp)
+        *stp = st;
     return EOK;
 }
 
@@ -180,7 +275,6 @@ struct list_ctx { char *buf; size_t len, cap; int n; uint32_t last; };
 static void list_cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *r,
                     edr_status_t st)
 {
-    (void)path;
     struct list_ctx *c = ctx;
     if (c->cap - c->len < 96) {
         size_t ncap = c->cap * 2;
@@ -190,12 +284,15 @@ static void list_cb(void *ctx, uint32_t seq, const char *path, const edr_record_
         c->buf = nb;
         c->cap = ncap;
     }
-    int w = snprintf(c->buf + c->len, c->cap - c->len, "%u %s %.1f %s\n", seq,
+    const char *phase = strstr(path, "_full.edr") ? "full" : "pre";
+    int w = snprintf(c->buf + c->len, c->cap - c->len, "%u %s %s %.1f %s\n", seq, phase,
                      r && (r->flags & EDR_FLAG_LOCKED) ? "yes" : "no",
-                     r ? r->max_dv_kmh : 0.0f, st == EDR_OK ? "OK" : edr_status_str(st));
+                     r ? r->max_dv_kmh : 0.0f, st == EDR_OK ? "OK" :
+                     st == EDR_ERASED ? "ERASED" : edr_status_str(st));
     if (w > 0 && (size_t)w < c->cap - c->len)
         c->len += (size_t)w;
-    c->n++;
+    if (c->n == 0 || c->last != seq)
+        c->n++;                         /* events, not files */
     c->last = seq;
 }
 
@@ -208,12 +305,23 @@ static int build_list(uint8_t **out, size_t *outlen, int *nrec, int *nfail, uint
     c.buf = malloc(c.cap);
     if (!c.buf)
         return ENOMEM;
-    c.len = (size_t)snprintf(c.buf, c.cap, "# seq locked max_dv_kmh status\n");
-    int fails = edr_store_verify_all(g_dir, g_have_pub ? g_pub : NULL, list_cb, &c);
-    char tail[128];
-    int w = snprintf(tail, sizeof tail, "# %d record%s, %d failure%s%s\n", c.n,
+    c.len = (size_t)snprintf(c.buf, c.cap, "# seq phase locked max_dv_kmh status\n");
+    char why[96] = "";
+    int fails;
+    DIR *d = opendir(g_dir);
+    if (!d) {
+        int e = errno;
+        snprintf(why, sizeof why, ", store unreadable: %s", strerror(e));
+        LOG(SLOG2_ERROR, "cannot read the record directory %s: %s", g_dir, strerror(e));
+        fails = 1;
+    } else {
+        closedir(d);
+        fails = edr_store_verify_all(g_dir, g_have_pub ? g_pub : NULL, list_cb, &c);
+    }
+    char tail[192];
+    int w = snprintf(tail, sizeof tail, "# %d event%s, %d failure%s%s%s\n", c.n,
                      c.n == 1 ? "" : "s", fails, fails == 1 ? "" : "s",
-                     g_have_pub ? "" : ", key NOT pinned");
+                     g_have_pub ? "" : ", key NOT pinned", why);
     if (w > 0 && c.cap - c.len > (size_t)w) {
         memcpy(c.buf + c.len, tail, (size_t)w);
         c.len += (size_t)w;
@@ -244,9 +352,22 @@ static void ocb_free(struct edr_ocb *o)
 
 static void attr_setup(iofunc_attr_t *a, mode_t mode, ino_t ino)
 {
+    /* with a reader group: dir 0550, files 0440, root:<group> */
+    if (g_read_gid >= 0)
+        mode &= S_ISDIR(mode) ? ~(mode_t)0027 : ~(mode_t)0037;
     iofunc_attr_init(a, mode, NULL, NULL);
     a->mount = &g_mount;
     a->inode = ino;
+    a->uid = 0;
+    a->gid = g_read_gid >= 0 ? (gid_t)g_read_gid : 0;
+}
+
+/* The file an export of event <seq> serves: full if it exists, else pre. */
+static void event_path(uint32_t seq, char *path, size_t n)
+{
+    edr_store_path(g_dir, seq, EDR_PHASE_FULL, path, n);
+    if (access(path, F_OK) != 0)
+        edr_store_path(g_dir, seq, EDR_PHASE_PRE, path, n);
 }
 
 static iofunc_attr_t *rec_attr(uint32_t seq)
@@ -265,7 +386,7 @@ static iofunc_attr_t *rec_attr(uint32_t seq)
 
 static int parse_seq(const char *p, uint32_t *seq)
 {
-    if (!*p)
+    if (!*p || *p == '0')               /* canonical form only: "1", not "01" */
         return -1;
     unsigned long v = 0;
     for (; *p; p++) {
@@ -308,6 +429,9 @@ static int edr_open(resmgr_context_t *ctp, io_open_t *msg, iofunc_attr_t *handle
     if (st != EOK)
         return st;
 
+    if (kind != NODE_DIR && (msg->connect.eflag & _IO_CONNECT_EFLAG_DIR))
+        return ENOTDIR;                 /* "/dev/edr/1/" */
+
     /* evidence is read-only for everybody */
     if ((msg->connect.ioflag & _IO_FLAG_WR) || (msg->connect.ioflag & (O_TRUNC | O_CREAT))) {
         log_refusal(ctp, what, "write access (read-only)");
@@ -318,8 +442,10 @@ static int edr_open(resmgr_context_t *ctp, io_open_t *msg, iofunc_attr_t *handle
     size_t len = 0;
     if (kind == NODE_REC) {
         char path[512];
-        edr_store_path(g_dir, seq, path, sizeof path);
-        st = read_file(path, &data, &len);
+        struct stat fst;
+        memset(&fst, 0, sizeof fst);
+        event_path(seq, path, sizeof path);
+        st = read_file(path, &data, &len, &fst);
         if (st != EOK)
             return st == ENOENT ? ENOENT : st;
         if (!(a = rec_attr(seq))) {
@@ -327,6 +453,9 @@ static int edr_open(resmgr_context_t *ctp, io_open_t *msg, iofunc_attr_t *handle
             return ENOMEM;
         }
         a->nbytes = (off_t)len;
+        /* stat() shows when the evidence was committed, not when we looked */
+        a->mtime = a->ctime = a->atime = fst.st_mtime;
+        a->flags &= ~(IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME | IOFUNC_ATTR_ATIME);
     } else if (kind == NODE_LIST) {
         st = build_list(&data, &len, NULL, NULL, NULL);
         if (st != EOK)
@@ -504,7 +633,8 @@ static int edr_acl(resmgr_context_t *c, io_acl_t *m, struct edr_ocb *o)       { 
 static int edr_mmap(resmgr_context_t *c, io_mmap_t *m, struct edr_ocb *o)     { (void)c; (void)m; (void)o; return ENOSYS; }
 static int edr_openfd(resmgr_context_t *c, io_openfd_t *m, struct edr_ocb *o) { (void)c; (void)m; (void)o; return ENOSYS; }
 
-/* Erase: edr:erase, then never a locked or unverifiable record. */
+/* Erase: edr:erase, the maintenance group, then never a locked or
+ * unverifiable event; with -E an unlocked event becomes tombstones. */
 static int do_erase(resmgr_context_t *ctp, struct edr_ocb *o, uint32_t seq)
 {
     char what[48];
@@ -514,41 +644,57 @@ static int do_erase(resmgr_context_t *ctp, struct edr_ocb *o, uint32_t seq)
     int st = check_perm(ctp, P_ERASE, what);
     if (st != EOK)
         return st;
+    if (!in_maint_group(ctp)) {
+        log_refusal(ctp, what, "not root or in the maintenance group");
+        return EPERM;
+    }
     if (seq < 1 || seq > EDR_MAX_RECORDS)
         return EINVAL;
 
     static edr_record_t r;
     char path[512];
-    edr_store_path(g_dir, seq, path, sizeof path);
-    edr_status_t rs = edr_store_load(path, &r);
-    if (rs == EDR_ERR_IO)
-        return ENOENT;
+    int present = 0, erased = 0;
     load_pubkey();
-    if (rs == EDR_OK)
-        rs = edr_record_check(&r, g_have_pub ? g_pub : NULL);
-    if (rs != EDR_OK) {
-        char why[64];
-        snprintf(why, sizeof why, "record does not verify (%s): kept as evidence", edr_status_str(rs));
-        log_refusal(ctp, what, why);
-        return EPERM;
+    for (int phase = EDR_PHASE_PRE; phase <= EDR_PHASE_FULL; phase++) {
+        edr_store_path(g_dir, seq, phase, path, sizeof path);
+        if (access(path, F_OK) != 0)
+            continue;
+        present++;
+        edr_status_t rs = edr_store_load(path, &r);
+        if (rs == EDR_OK)
+            rs = edr_record_check(&r, g_have_pub ? g_pub : NULL);
+        if (rs == EDR_ERASED) {
+            erased++;
+            continue;
+        }
+        if (rs != EDR_OK) {
+            char why[96];
+            snprintf(why, sizeof why, "record does not verify (%s): kept as evidence",
+                     edr_status_str(rs));
+            log_refusal(ctp, what, why);
+            return EPERM;
+        }
+        if (r.flags & EDR_FLAG_LOCKED) {
+            log_refusal(ctp, what, "record is LOCKED (Part 563: may not be overwritten)");
+            return EPERM;
+        }
     }
-    if (r.flags & EDR_FLAG_LOCKED) {
-        log_refusal(ctp, what, "record is LOCKED (Part 563: may not be overwritten)");
-        return EPERM;
-    }
+    if (!present)
+        return ENOENT;
+    if (erased == present)
+        return EALREADY;
     if (!g_allow_erase) {
         log_refusal(ctp, what, "maintenance mode (-E) is off");
         return EROFS;
     }
-    if (unlink(path) != 0)
-        return errno;
-    int dfd = open(g_dir, O_RDONLY);
-    if (dfd >= 0) {
-        fsync(dfd);
-        close(dfd);
+    int rc = edr_store_tombstone(g_dir, seq, g_have_pub ? g_pub : NULL);
+    if (rc != 0) {
+        LOG(SLOG2_ERROR, "erase %u for pid %d failed: %s", seq, (int)ctp->info.pid,
+            strerror(-rc));
+        return rc == -EBADMSG ? EPERM : -rc;
     }
-    LOG(SLOG2_NOTICE, "ERASED unlocked record %u for pid %d type %u/%s", seq,
-        (int)ctp->info.pid, (unsigned)ctp->info.type_id, type_name(ctp->info.type_id));
+    LOG(SLOG2_NOTICE, "ERASED unlocked event %u (tombstones, chain intact) for pid %d type %u/%s",
+        seq, (int)ctp->info.pid, (unsigned)ctp->info.type_id, type_name(ctp->info.type_id));
     return EOK;
 }
 
@@ -568,7 +714,7 @@ static int do_info(resmgr_context_t *ctp, struct edr_ocb *o, edr_mgr_info_t *out
         } else {
             out->status = EDR_ERR_SIZE;
         }
-        out->failures = out->status != EDR_OK;
+        out->failures = !EDR_STATUS_GOOD((edr_status_t)out->status);
         return EOK;
     }
     uint8_t *txt;
@@ -674,17 +820,19 @@ int main(int argc, char **argv)
 {
     const char *mount = EDR_MGR_PATH, *user = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "d:k:m:U:Ev")) != -1) {
+    while ((opt = getopt(argc, argv, "d:k:m:U:r:M:Ev")) != -1) {
         switch (opt) {
         case 'd': g_dir = optarg; break;
         case 'k': g_keyfile = optarg; break;
         case 'm': mount = optarg; break;
         case 'U': user = optarg; break;
+        case 'r': g_read_gid = strtol(optarg, NULL, 10); break;
+        case 'M': g_maint_gid = strtol(optarg, NULL, 10); break;
         case 'E': g_allow_erase = 1; break;
         case 'v': g_verbose = 1; break;
         default:
-            fprintf(stderr, "usage: %s [-d dir] [-k pubkey] [-m path] [-U uid[:gid]] [-E] [-v]\n",
-                    argv[0]);
+            fprintf(stderr, "usage: %s [-d dir] [-k pubkey] [-m path] [-U uid[:gid]] [-r gid] "
+                    "[-M gid] [-E] [-v]\n", argv[0]);
             return 2;
         }
     }
@@ -692,14 +840,20 @@ int main(int argc, char **argv)
     slog2_buffer_set_config_t cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.buffer_set_name = "edr_mgr";   /* slog2 maps "-" to "_" anyway */
-    cfg.num_buffers = 1;
+    cfg.num_buffers = 2;
     cfg.verbosity_level = SLOG2_INFO;
     cfg.buffer_config[0].buffer_name = "edr_mgr";
-    cfg.buffer_config[0].num_pages = 8;
-    if (slog2_register(&cfg, &g_log, 0) == -1)
+    cfg.buffer_config[0].num_pages = 4;
+    cfg.buffer_config[1].buffer_name = "denials";
+    cfg.buffer_config[1].num_pages = 16;
+    slog2_buffer_t bufs[2];
+    if (slog2_register(&cfg, bufs, 0) == -1) {
         fprintf(stderr, "edr-mgr: slog2_register: %s (logging to stderr only)\n", strerror(errno));
-    else
+    } else {
+        g_log = bufs[0];
+        g_dlog = bufs[1];
         slog2_set_default_buffer(g_log);
+    }
 
     /* the policy (if any) lives at /proc/boot/secpol.bin */
     if (!secpol_open(NULL, SECPOL_USE_AS_DEFAULT) && errno != EBUSY)
@@ -774,9 +928,11 @@ int main(int argc, char **argv)
         drop_abilities();
 
     LOG(SLOG2_NOTICE, "serving %s for %s: policy id 0x%x, type %u/%s%s%s, uid %d, "
-        "erase %s, key %s", mount, g_dir, (unsigned)policy_id, (unsigned)g_otype, start_type,
+        "reader gid %ld, maintenance gid %ld, erase %s, key %s", mount, g_dir,
+        (unsigned)policy_id, (unsigned)g_otype, start_type,
         transitioned ? " -> " : "", transitioned ? type_name(secpol_type_id()) : "",
-        (int)getuid(), g_allow_erase ? "MAINTENANCE (unlocked only)" : "disabled",
+        (int)getuid(), g_read_gid, g_maint_gid,
+        g_allow_erase ? "MAINTENANCE (unlocked only, tombstones)" : "disabled",
         g_have_pub ? "pinned" : "not pinned yet");
     fprintf(stderr, "edr-mgr: serving %s (records %s, type %s, uid %d%s)\n", mount, g_dir,
             start_type, (int)getuid(), perms_set ? ", policy mount_point applied" : "");

@@ -14,6 +14,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,9 +75,9 @@ static void cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *r,
     const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
     if (json) {
         const char *phase = (r && (r->flags & EDR_FLAG_FULL)) ? "full" : "pre";
-        printf("%s{\"seq\":%u,\"phase\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"ok\":%s",
-               first ? "" : ",", seq, phase, base, edr_status_str(st),
-               st == EDR_OK ? "true" : "false");
+        printf("%s{\"seq\":%u,\"phase\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"ok\":%s,"
+               "\"erased\":%s", first ? "" : ",", seq, phase, base, edr_status_str(st),
+               EDR_STATUS_GOOD(st) ? "true" : "false", st == EDR_ERASED ? "true" : "false");
         if (r)
             print_json_record(r);
         printf("}");
@@ -85,6 +87,8 @@ static void cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *r,
     if (st == EDR_OK && r)
         printf("%-18s PASS  max dV %7.1f km/h  %s\n", base, r->max_dv_kmh,
                (r->flags & EDR_FLAG_LOCKED) ? "locked (airbag)" : "");
+    else if (st == EDR_ERASED)
+        printf("%-18s PASS  %s\n", base, edr_status_str(st));
     else
         printf("%-18s FAIL  %s\n", base, edr_status_str(st));
 }
@@ -105,6 +109,17 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+
+    DIR *d = opendir(dir);
+    if (!d) {
+        int e = errno;
+        fprintf(stderr, "edr-verify: cannot read %s: %s\n", dir, strerror(e));
+        if (json)
+            printf("{\"dir\":\"%s\",\"error\":\"%s\",\"records\":[],\"failures\":1,"
+                   "\"outcome\":\"corrupt\"}\n", dir, strerror(e));
+        return 1;
+    }
+    closedir(d);
 
     int removed = clean ? edr_store_cleanup_tmp(dir) : 0;
 
