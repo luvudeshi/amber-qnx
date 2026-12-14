@@ -198,7 +198,7 @@ export class Hud {
     const rw = roadWheelDeg(steer);
     const wheel = this.dynEl.querySelector('.wheel');
     if (wheel) wheel.style.transform = `rotate(${(-steer).toFixed(1)}deg)`;
-    put('dy-steer', steer, 0, `Steering-wheel angle from telemetry, positive is left. Road wheels about ${num(rw, 1)}° (÷ ${STEER_RATIO}, assumed ratio).`, false, minus(steer.toFixed(0)));
+    put('dy-steer', steer, 0, `Steering-wheel angle from telemetry, positive is left. Road wheels about ${num(rw, 1)}° (÷ ${STEER_RATIO}, assumed ratio).`, false, minus(String(Math.round(steer) || 0)));
     put('dy-lat', lat, 2, 'Sideways (lateral) acceleration from telemetry, g.', Math.abs(lat) > 0.6, signedCard(lat, 2));
     if (this.yawCalc !== !yawMeasured) { this.yawCalc = !yawMeasured; if (this.mode === 'live') this.setNote('live'); }
     put('dy-yaw', yaw, 1, yawMeasured ? 'Yaw rate from telemetry, degrees per second.'

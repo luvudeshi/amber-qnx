@@ -21,11 +21,13 @@ const EVENT_AT = { 'hard-brake': [6.0, 'Emergency stop in'], pothole: [6.0, 'Pot
 const verdicts = new Map();
 // stored as codes so the wording (and the deadline it names) can change without stale text
 const VERDICT = { on: 'Sealed within the 100 ms deadline', late: 'Sealed, but after the 100 ms deadline' };
-try { for (const [k, v] of JSON.parse(sessionStorage.getItem('amber-verdict-codes') || '[]')) if (VERDICT[v]) verdicts.set(k, v); } catch {}
-const verdictText = (seq) => VERDICT[verdicts.get(seq)] || null;
-function keepVerdict(seq, text) {
-  verdicts.set(seq, text);
-  try { sessionStorage.setItem('amber-verdict-codes', JSON.stringify([...verdicts])); } catch {}
+// keyed by seq and time zero: a fresh evidence disk starts again at record 1
+const verdictKey = (r) => `${r.seq}:${r.time_zero_ms}`;
+try { for (const [k, v] of JSON.parse(sessionStorage.getItem('amber-verdicts-v2') || '[]')) if (VERDICT[v]) verdicts.set(k, v); } catch {}
+const verdictText = (r) => VERDICT[verdicts.get(verdictKey(r))] || null;
+function keepVerdict(r, text) {
+  verdicts.set(verdictKey(r), text);
+  try { sessionStorage.setItem('amber-verdicts-v2', JSON.stringify([...verdicts])); } catch {}
 }
 
 /* The test hall: the 3D hall when WebGL2 works (and ?view=2d isn't asked for),
@@ -53,7 +55,7 @@ const say = (t) => { $('sr-status').textContent = t; };
 const shelf = new Shelf({
   verdict: verdictText,
   onSelect: (r, user) => {
-    inv.show(r, verdictText(r.seq));
+    inv.show(r, verdictText(r));
     report.show(r);
     if (user) {
       say(`Record ${r.seq} opened. ${r.ok ? 'Signature and hash chain verified.' : `Failed verification: ${r.status}.`}`);
@@ -222,7 +224,7 @@ function readout(m, tau) {
     setText($('ax-lbl'), m.ax < -0.05 ? 'braking' : 'along the car');
   }
   setText($('ay'), `${signed(m.ay, 2)} g`);
-  setText($('steer'), `${minus(m.steer.toFixed(0))}°`);
+  setText($('steer'), `${minus(String(Math.round(m.steer) || 0))}°`);
   lamp('l-brake', m.brake ? 'Brake on' : 'Brake off', m.brake ? 'on' : '');
   lamp('l-abs', m.abs ? 'ABS active' : 'ABS idle', m.abs ? 'on abs' : 'abs');
   lamp('l-belt', m.belt ? 'Belt buckled' : 'Belt unbuckled', m.belt ? '' : 'warn');
@@ -427,12 +429,12 @@ function sealed(rec) {
   if (t && st.onTime != null) {
     if (t.failed > st.failed) { note(`Record ${rec.seq} could not be sealed`, 'The recorder reported a failed write.', 'bad', 0); return; }
     const code = t.on_time > st.onTime ? 'on' : t.late > st.late ? 'late' : null;
-    if (code) keepVerdict(rec.seq, code);
+    if (code) keepVerdict(rec, code);
     verdict = VERDICT[code] || null;
   }
   shelf.render();
   const open = pickRecord(shelf.records, shelf.selected);
-  if (open && open.seq === rec.seq) inv.show(open, verdictText(rec.seq));
+  if (open && open.seq === rec.seq) inv.show(open, verdictText(open));
   const lock = rec.locked ? 'Over the airbag threshold, so the record is locked and can’t be overwritten.' : 'Below the airbag threshold, so it isn’t locked.';
   note(`Record ${rec.seq} ${verdict ? verdict.toLowerCase() : 'sealed'}`, lock, 'sealed', 0);
   say(`Record ${rec.seq} ${verdict ? verdict.toLowerCase() : 'sealed'}. ${lock}`);

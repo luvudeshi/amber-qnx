@@ -59,7 +59,7 @@ export class Shelf {
   constructor({ onSelect, verdict }) {
     this.list = $('shelf');
     this.onSelect = onSelect;
-    this.verdict = verdict || (() => null);       // seq -> "Sealed within the 100 ms deadline" (phase 1; known for crashes sealed while watching)
+    this.verdict = verdict || (() => null);       // record -> "Sealed within the 100 ms deadline" (phase 1; known for crashes sealed while watching)
     this.records = [];
     this.selected = null;
     this.landing = null;
@@ -148,7 +148,7 @@ export class Shelf {
     const phase = phaseLabel(r);
     const title = `Record ${r.seq}`;
     // the 100 ms deadline is the phase-1 seal's; an old single-file record carries it itself
-    const onTime = r.ok && r.phase !== 'full' ? this.verdict(r.seq) : null;
+    const onTime = r.ok && r.phase !== 'full' ? this.verdict(r) : null;
     const key = recordKey(r);
     const label = `${title}${phase ? ', ' + phase : ''}. ${erased ? 'Erased. The vehicle data was removed and the hash chain was kept.' : r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${erased ? '' : flags || ''} ${onTime || ''}`;
     const b = h('button', {
