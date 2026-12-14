@@ -5,7 +5,7 @@ import { $, h, signed, minus, reducedMotion } from './util.js';
 import { Hall, PLAN, recordSpeed } from './hall.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
 import { Shelf, Investigation, keepThumb, crashFor } from './shelf.js';
-import { pickRecord, recordKey } from './records.js';
+import { pickRecord, recordKey, tickCounts } from './records.js';
 import { Report } from './report.js';
 import { Tamper } from './security.js';
 import { Scorecard } from './scorecard.js';
@@ -225,6 +225,13 @@ function recorder(r, m) {
   setText($('c-late'), String(lf));
   $('c-late').className = lf ? 'bad' : '';
   setText($('c-seen'), r.seen.toLocaleString('en-US'));
+  // per-tick deadline accounting (counts only): late includes missed ticks
+  const tk = tickCounts(r);
+  $('c-ticks-wrap').hidden = !tk;
+  if (tk) {
+    setText($('c-ticks'), `${tk.onTime.toLocaleString('en-US')} / ${tk.late.toLocaleString('en-US')}`);
+    $('c-ticks').className = tk.late ? 'bad' : '';
+  }
   const hEl = $('rec-health');
   if (!alive) {
     hEl.className = 'rec-health bad';
@@ -249,7 +256,7 @@ function setSignal(on) {
     if ($('hall-note').classList.contains('bad')) clearNote();
     return;
   }
-  for (const id of ['speed', 'ax', 'ay', 'steer', 'c-events', 'c-ontime', 'c-late', 'c-seen']) setText($(id), '–');
+  for (const id of ['speed', 'ax', 'ay', 'steer', 'c-events', 'c-ontime', 'c-late', 'c-seen', 'c-ticks']) setText($(id), '–');
   setText($('scn-name'), 'No signal from the vehicle');
   setText($('scn-clock'), '');
   setText($('rec-health'), '');
@@ -302,26 +309,47 @@ function connect() {
 }
 
 /* ---------------- scenarios ---------------- */
-for (const b of buttons) {
-  b.addEventListener('click', async () => {
-    const name = b.dataset.s;
-    const msg = $('prog-msg');
-    msg.className = 'prog-msg';
-    let ok = false;
-    try {
-      const res = await fetch('/api/scenario', { method: 'POST', body: JSON.stringify({ name }) });
-      ok = res.ok;
-    } catch {}
-    if (!ok) {
-      msg.className = 'prog-msg bad';
-      msg.textContent = `Couldn’t start “${b.querySelector('b').textContent}”: the vehicle isn’t connected. ${fixFor()}`;
-      return;
-    }
-    msg.textContent = CRASHES.has(name) ? `Crash in about ${PLAN[name].impact.toFixed(1)} seconds. Watch the test hall.` : '';
-    restart = name;
-    if (CRASHES.has(name)) hall.reveal();
-  });
+async function startScenario(name) {
+  const b = buttons.find((x) => x.dataset.s === name);
+  const msg = $('prog-msg');
+  msg.className = 'prog-msg';
+  let ok = false;
+  try {
+    const res = await fetch('/api/scenario', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    ok = res.ok;
+  } catch {}
+  if (!ok) {
+    msg.className = 'prog-msg bad';
+    msg.textContent = `Couldn’t start “${b ? b.querySelector('b').textContent : name}”: the vehicle isn’t connected. ${fixFor()}`;
+    return false;
+  }
+  msg.textContent = CRASHES.has(name) ? `Crash in about ${PLAN[name].impact.toFixed(1)} seconds. Watch the test hall.` : '';
+  restart = name;
+  if (CRASHES.has(name)) hall.reveal();
+  return true;
 }
+for (const b of buttons) b.addEventListener('click', () => startScenario(b.dataset.s));
+
+/* ?autoplay=<scenario>: once the vehicle is sending, drive on the highway for a
+ * few seconds, then run the scenario (make demo uses this). Runs once per load. */
+const AUTOPLAY = new URLSearchParams(location.search).get('autoplay');
+const CRUISE_S = 6;
+let autoplayed = false;
+async function autoplay() {
+  if (autoplayed || !AUTOPLAY || !signal) return;
+  if (!buttons.some((b) => b.dataset.s === AUTOPLAY)) {
+    autoplayed = true;
+    $('prog-msg').className = 'prog-msg bad';
+    $('prog-msg').textContent = `Can’t autoplay “${AUTOPLAY}”: it isn’t one of the tests below.`;
+    return;
+  }
+  autoplayed = true;
+  if (!(await startScenario('highway'))) { autoplayed = false; return; }
+  if (AUTOPLAY === 'highway') return;
+  say(`Autoplay: highway drive, then ${NAMES[AUTOPLAY] || AUTOPLAY} in ${CRUISE_S} seconds.`);
+  setTimeout(() => startScenario(AUTOPLAY), CRUISE_S * 1000);
+}
+if (AUTOPLAY) setInterval(autoplay, 500);
 
 /* ---------------- records ---------------- */
 let loading = null;

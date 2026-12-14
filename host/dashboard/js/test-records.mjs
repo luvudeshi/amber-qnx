@@ -3,7 +3,7 @@
  *   node host/dashboard/js/test-records.mjs
  * SPDX-License-Identifier: Apache-2.0 */
 import assert from 'node:assert/strict';
-import { pickRecord, recordKey, phaseLabel, pre10Series, isErased } from './records.js';
+import { pickRecord, recordKey, phaseLabel, pre10Series, isErased, isNum, completeFile, eventFiles, incompleteEvent, atMinusOne, zeroAt, finitePoints, tickCounts } from './records.js';
 
 const pre = { seq: 4, phase: 'pre', file: 'event_000004_pre.edr' };
 const full = { seq: 4, phase: 'full', file: 'event_000004_full.edr' };
@@ -50,4 +50,37 @@ assert.equal(pre10Series(null), null);
 assert.equal(isErased({ erased: true, ok: true }), true);
 assert.equal(isErased({ ok: true }), false);
 assert.equal(pre10Series({ erased: true, time_zero_ms: t0, pre10: { n, t_ms, speed_kmh, brake_on } }).xs.length, n);
+
+/* record format v3 keys and null in series (edr-verify prints null for a non-finite value) */
+assert.equal(isNum(1.5), true);
+assert.equal(isNum(null), false);
+assert.equal(isNum(NaN), false);
+assert.deepEqual(completeFile({ phase: 'pre', complete_file: true }), { value: true, from: 'record' });
+assert.deepEqual(completeFile({ phase: 'full' }), { value: true, from: 'phase' });
+assert.deepEqual(completeFile({ phase: 'pre' }), { value: false, from: 'phase' });
+assert.equal(completeFile({}), null);
+assert.deepEqual(eventFiles([full, pre, only], 4), [pre, full]);
+assert.equal(incompleteEvent(only, list), true);
+assert.equal(incompleteEvent(pre, list), false);
+assert.equal(incompleteEvent(full, list), false);
+const p500 = { n: 500, t_ms: [], belt_driver: [], airbag_lamp: [] };
+for (let i = 0; i < 500; i++) { p500.t_ms.push(t0 - (499 - i) * 10); p500.belt_driver.push(i < 400 ? 0 : 1); p500.airbag_lamp.push(i === 399 ? 1 : 0); }
+assert.deepEqual(atMinusOne({ pre: p500 }, 'belt_driver'), { value: 0, at: '-1.0 s' });
+assert.deepEqual(atMinusOne({ pre: p500 }, 'airbag_lamp'), { value: 1, at: '-1.0 s' });
+assert.deepEqual(atMinusOne({ airbag_lamp: true, pre: p500 }, 'airbag_lamp'), { value: true, at: 'record' });
+assert.equal(atMinusOne({ pre: { n: 3, t_ms: [1, 2, 3] } }, 'airbag_lamp'), null);
+assert.equal(atMinusOne(null, 'belt_driver'), null);
+assert.equal(zeroAt({ time_zero_ms: t0, pre: p500 }), 499);
+assert.equal(zeroAt({ time_zero_ms: t0 - 20, pre: p500 }), 497);
+assert.equal(zeroAt({}), -1);
+assert.deepEqual(finitePoints([0, 10, 20, 30], [0, null, -3, NaN], ['a', 'b', 'c', 'd']), [[0, 20], [0, -3], ['a', 'c']]);
+const gappy = { time_zero_ms: t0, pre10: { n, t_ms, speed_kmh: speed_kmh.map((v, i) => (i === 10 ? null : v)), brake_on } };
+const gs = pre10Series(gappy);
+assert.equal(gs.xs.length, n - 1);
+assert.ok(gs.ys.every(isNum));
+assert.equal(pre10Series({ time_zero_ms: t0, pre10: { n: 2, t_ms: [1, 2], speed_kmh: [null, null] } }), null);
+assert.deepEqual(tickCounts({ ticks_total: 1000, ticks_late: 2, ticks_missed: 1 }), { total: 1000, late: 3, onTime: 997 });
+assert.deepEqual(tickCounts({ ticks_total: 10 }), { total: 10, late: 0, onTime: 10 });
+assert.equal(tickCounts({ events: 1 }), null);
+assert.equal(tickCounts(null), null);
 console.log('ok  records');

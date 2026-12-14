@@ -2,7 +2,7 @@
  * chain) and the investigation sheet for the selected record.
  * SPDX-License-Identifier: Apache-2.0 */
 import { $, h, hashFrag, groupHex, minus, reducedMotion } from './util.js';
-import { pickRecord, recordKey, phaseLabel, pre10Series, isErased } from './records.js';
+import { pickRecord, recordKey, phaseLabel, pre10Series, isErased, isNum, finitePoints } from './records.js';
 import { renderBlock, BLOCK } from './resin.js';
 import { renderStillFrame, zeroIndex } from './scene.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
@@ -260,6 +260,11 @@ export class Investigation {
     if (sealed && r.phase === 'full') sealed = `Phase 1 ${sealed.charAt(0).toLowerCase()}${sealed.slice(1)}`;  // the deadline is the phase-1 seal's
     sl.hidden = !sealed;
     sl.textContent = sealed || '';
+    const link = $('inv-report');
+    if (link) {
+      link.href = `report.html?seq=${encodeURIComponent(r.seq)}${r.file ? `&file=${encodeURIComponent(r.file)}` : ''}`;
+      link.setAttribute('aria-label', `Download the EDR report for record ${r.seq}${phase ? ` ${phase}` : ''}. Opens a printable page.`);
+    }
     this.facts(r);
     this.charts(r);
   }
@@ -270,14 +275,16 @@ export class Investigation {
     const add = (k, val, cls) => rows.push(h('div', {}, h('dt', { text: k }), h('dd', { class: cls || '', text: val })));
     if (r.pre && r.pre.n && !isErased(r)) {
       const p = r.pre, z = zeroIndex(r);
-      add('Speed at impact (time zero)', `${p.speed_kmh[z].toFixed(1)} km/h`);
-      add('Largest change in speed', `${minus(r.max_dv_kmh.toFixed(1))} km/h at ${r.max_dv_time_ms} ms`);
+      const num = (a, d, f = (v) => v.toFixed(d)) => (isNum(a?.[z]) ? f(a[z]) : 'Not recorded');
+      add('Speed at impact (time zero)', num(p.speed_kmh, 1, (v) => `${v.toFixed(1)} km/h`));
+      add('Largest change in speed', isNum(r.max_dv_kmh) ? `${minus(r.max_dv_kmh.toFixed(1))} km/h at ${r.max_dv_time_ms} ms` : 'Not recorded');
       let b = z;
-      if (p.brake_on[z]) { while (b > 0 && p.brake_on[b - 1]) b--; }
-      add('Brake', p.brake_on[z] ? `On from ${((r.time_zero_ms - p.t_ms[b]) / 1000).toFixed(2)} s before` : 'Off at time zero');
-      add('ABS', p.abs_active[z] ? 'Active at time zero' : 'Not active');
-      add('Steering at time zero', `${minus(p.steering_deg[z].toFixed(1))}° ${p.steering_deg[z] > 0.4 ? 'left' : p.steering_deg[z] < -0.4 ? 'right' : ''}`.trim());
-      add('Driver belt', p.belt_driver[z] ? 'Buckled' : 'Unbuckled');
+      if (p.brake_on?.[z]) { while (b > 0 && p.brake_on[b - 1]) b--; }
+      add('Brake', p.brake_on?.[z] ? `On from ${((r.time_zero_ms - p.t_ms[b]) / 1000).toFixed(2)} s before` : 'Off at time zero');
+      add('ABS', p.abs_active?.[z] ? 'Active at time zero' : 'Not active');
+      const st = p.steering_deg?.[z];
+      add('Steering at time zero', isNum(st) ? `${minus(st.toFixed(1))}° ${st > 0.4 ? 'left' : st < -0.4 ? 'right' : ''}`.trim() : 'Not recorded');
+      add('Driver belt', p.belt_driver?.[z] ? 'Buckled' : 'Unbuckled');
     }
     if (r.phase) add('Sealed', r.phase === 'pre' ? 'At the trigger (phase 1)' : 'After the 250 ms pulse (phase 2)');
     const slowN = isErased(r) ? 0 : r.pre10 && r.pre10.n;
@@ -300,11 +307,13 @@ export class Investigation {
       const xs = p.t_ms.map((t) => (t - r.time_zero_ms) / 1000);
       const bands = runs(xs, p.brake_on, 0.01);
       const xmax = Math.max(0.05, xs[xs.length - 1]);
-      this.speed.set({ xs, ys: p.speed_kmh, bands, x: [-5, xmax] });
-      this.steer.set({ xs, ys: p.steering_deg, bands, x: [-5, xmax] });
+      const [sx, sy] = finitePoints(xs, p.speed_kmh);          // a null value is a gap, not a zero
+      const [tx, ty] = finitePoints(xs, p.steering_deg);
+      this.speed.set({ xs: sx, ys: sy, bands, x: [-5, xmax] });
+      this.steer.set({ xs: tx, ys: ty, bands, x: [-5, xmax] });
       this.preGroup.extras = (x) => {
-        const i = this.speed.nearest(x);
-        return [p.brake_on[i] ? 'Brake on' : 'Brake off'];
+        const i = xs.indexOf(sx[this.speed.nearest(x)]);
+        return [p.brake_on?.[i] ? 'Brake on' : 'Brake off'];
       };
       const rows = [];
       // every 0.5 s, then every 0.1 s over the last 1.5 s where braking and steering change
@@ -312,16 +321,17 @@ export class Investigation {
       for (let k = -50; k <= -15; k += 5) at.push(k / 10);
       for (let k = -14; k <= 0; k++) at.push(k / 10);
       for (const t of at) {
-        const i = this.speed.nearest(t);
-        if (Math.abs(xs[i] - t) > 0.02) continue;
-          rows.push([minus(t.toFixed(1)), p.speed_kmh[i].toFixed(1), minus(p.steering_deg[i].toFixed(1)), p.brake_on[i] ? 'On' : 'Off', p.abs_active[i] ? 'On' : 'Off', p.belt_driver[i] ? 'Buckled' : 'Unbuckled']);
+        const j = xs.findIndex((x) => Math.abs(x - t) <= 0.02);
+        if (j < 0) continue;
+        const f = (v, d) => (isNum(v) ? minus(v.toFixed(d)) : '–');
+        rows.push([minus(t.toFixed(1)), f(p.speed_kmh[j], 1), f(p.steering_deg[j], 1), p.brake_on?.[j] ? 'On' : 'Off', p.abs_active?.[j] ? 'On' : 'Off', p.belt_driver?.[j] ? 'Buckled' : 'Unbuckled']);
       }
       fillTable($('pre-table'), ['Seconds from time zero', 'Speed, km/h', 'Steering, °', 'Brake', 'ABS', 'Belt'], rows);
     }
     if (r.dv_kmh) {
-      const xs = r.dv_kmh.map((_, i) => i * 10);
-      this.dv.set({ xs, ys: r.dv_kmh, x: [0, 250] });
-      fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), minus(v.toFixed(2))]));
+      const [xs, ys] = finitePoints(r.dv_kmh.map((_, i) => i * 10), r.dv_kmh);
+      this.dv.set({ xs, ys, x: [0, 250] });
+      fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), isNum(v) ? minus(v.toFixed(2)) : '–']));
     }
     const slow = isErased(r) ? null : pre10Series(r);
     this.slowSeries = slow;

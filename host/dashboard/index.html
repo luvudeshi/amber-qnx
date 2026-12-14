@@ -103,6 +103,7 @@
         <div><dt>Sealed on time (100 ms)</dt><dd id="c-ontime">–</dd></div>
         <div><dt>Late or failed</dt><dd id="c-late">–</dd></div>
         <div><dt>Samples watched</dt><dd id="c-seen">–</dd></div>
+        <div id="c-ticks-wrap" hidden><dt>Recorder ticks on time / late</dt><dd id="c-ticks">–</dd></div>
       </dl>
       <p id="rec-health" class="rec-health"></p>
     </section>
@@ -114,6 +115,7 @@
         <h2 id="inv-title">Record</h2>
         <p id="inv-verdict" class="verdict"></p>
         <p id="inv-sealed" class="sealed-line" hidden></p>
+        <a id="inv-report" class="report-link" href="report.html" target="_blank" rel="noopener">Download EDR report</a>
       </header>
       <div class="inv-body">
         <dl id="inv-facts" class="facts"></dl>
@@ -165,9 +167,13 @@
 
   <section class="tamper" aria-labelledby="tamper-h">
     <h2 id="tamper-h">Tamper attempts</h2>
-    <p class="lede">An untrusted infotainment app on the QNX target keeps trying to change or delete records. Every attempt it logs shows here, newest first.</p>
-    <ol id="tamper-list" class="tamper-list"></ol>
+    <p class="lede">An untrusted infotainment app on the QNX target keeps trying to change, delete or steal records. Each tile is one kind of attack and names the QNX mechanism that refused it.</p>
+    <p id="tamper-sum" class="tamper-sum" role="status" aria-live="polite"></p>
+    <ul id="tamper-tiles" class="tamper-tiles" aria-label="Attacks by kind"></ul>
     <p id="tamper-empty" class="empty"></p>
+    <details id="tamper-raw" class="tamper-raw" hidden><summary>Show every attempt</summary>
+      <ol id="tamper-list" class="tamper-list" aria-label="Every attempt, newest first"></ol>
+    </details>
   </section>
 </main>
 

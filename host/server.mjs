@@ -11,6 +11,8 @@
  *   - writes a cited AI reconstruction of one record with
  *     host/edr-reader (local Ollama)                     (GET /api/report?seq=N)
  *   - reads decoy tamper attempts from the target log  (GET /api/security)
+ *   - says what the printable EDR report needs from the
+ *     store at download: ignition cycle, tool version   (GET /api/edr-info)
  *   - totals the newest plug-pull campaign             (GET /api/scorecard)
  *   - serves the dashboard                               (GET /)
  *     and @font-face rules for the fonts present in
@@ -28,6 +30,14 @@
  *                            build/plug-pull/<name>/ whose verdicts.txt changed last, else
  *                            the docs/evidence/plug-pull-<name>/ with the highest
  *                            published_order in meta.json)
+ *   AMBER_IGNITION_CMD="cmd" shell command printing the ignition cycle at download
+ *                            (default: cat /data/edr/ignition on the QEMU target, or
+ *                            <dir>/ignition for an AMBER_VERIFY with -d <dir>)
+ *
+ * POST /api/scenario takes Content-Type: application/json only, and refuses
+ * (403) a request whose Origin header is not this dashboard's own
+ * (http://127.0.0.1:<port> or http://localhost:<port>). Scripts send no
+ * Origin and are accepted.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -38,6 +48,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildScorecard } from './dashboard/js/plugpull.js';
+import { parseDecoy } from './dashboard/js/tamper.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.join(HERE, 'dashboard');
@@ -51,6 +62,8 @@ const SECURITY_ON_TARGET = !process.env.AMBER_VERIFY;
 const REPO = path.resolve(HERE, '..');
 const SCORECARD_DIR = process.env.AMBER_SCORECARD || null;
 const CAMPAIGN_PY = path.join(HERE, 'plug-pull', 'campaign.py');
+const IGNITION_CMD = process.env.AMBER_IGNITION_CMD || null;
+const ORIGINS = new Set([`http://127.0.0.1:${HTTP_PORT}`, `http://localhost:${HTTP_PORT}`]);
 
 /* ---------------- telemetry link ---------------- */
 const clients = new Set();
@@ -139,39 +152,63 @@ function runReader(seq) {
 }
 
 /* ---------------- tamper attempts (decoy app on the target) ---------------- */
-// Lines look like either "... decoy: unlink /data/edr/event_000001.edr -> EPERM (blocked)" or the real
-// slog2info form "Dec 14 04:25:24.200  decoy.249877  decoy  0  open /data/edr/x.edr O_RDWR -> EACCES (blocked)"
-const BLOCKED = /\b(EPERM|EACCES|EROFS|ENOTSUP|EBUSY|denied|blocked|refused)\b/i;
-function parseDecoy(text) {
-  const attempts = [];
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    const m = line.match(/(?:decoy:|\sdecoy\s+\d+)\s+(.+?)\s*->\s*(.+)$/i);
-    if (!m) continue;
-    const [action, ...rest] = m[1].split(/\s+/);
-    const time = (line.match(/\b(\d{1,2}:\d{2}:\d{2})(?:\.\d+)?\b/) || [])[1] || null;
-    attempts.push({ action, target: rest.join(' '), result: m[2], blocked: BLOCKED.test(m[2]), time, line: line.slice(0, 300) });
-  }
-  return attempts.reverse();                       // newest first
-}
+// Parsing (and the mechanism tag WS5's decoy adds) lives in dashboard/js/tamper.js.
+// The newest 400 lines are read: enough for many rounds of every attack.
 function readSecurity() {
   return new Promise((resolve) => {
     let cmd, args, source;
     if (SECURITY_CMD) { cmd = '/bin/sh'; args = ['-c', SECURITY_CMD]; source = 'command'; }
     else if (SECURITY_ON_TARGET) {
-      cmd = TARGET_SH; args = ['ssh', 'slog2info 2>/dev/null | grep -i decoy | grep -e "->" | tail -40']; source = 'target';
+      cmd = TARGET_SH; args = ['ssh', 'slog2info 2>/dev/null | grep -i decoy | grep -e "->" | tail -400']; source = 'target';
     } else {
       resolve({ ok: true, available: false, source: 'none', attempts: [] });
       return;
     }
     execFile(cmd, args, { timeout: 15000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
-      const text = stdout.toString();
+      const text = stdout.toString().split('\n').slice(-401).join('\n');
       // grep exits 1 when nothing matched: that is "no attempts", not an error
       if (err && !text.trim() && (err.killed || err.code !== 1 || stderr.toString().trim())) {
         resolve({ ok: false, available: true, source, error: (stderr.toString().trim() || err.message).slice(0, 300) });
         return;
       }
       resolve({ ok: true, available: true, source, attempts: parseDecoy(text) });
+    });
+  });
+}
+
+/* ---------------- report: ignition cycle at download, tool version ---------------- */
+// Part 563's "ignition cycle, download" is read when the report is made, not
+// stored in the record. Counts only; no timing is read.
+function verifyDir() {
+  const m = VERIFY.match(/(?:^|\s)-d\s+(\S+)/);
+  return m ? m[1] : null;
+}
+function readIgnition() {
+  return new Promise((resolve) => {
+    const done = (text, source, error) => {
+      const m = String(text || '').trim().match(/^(\d{1,9})\b/);
+      if (m) resolve({ available: true, value: Number(m[1]), source });
+      else resolve({ available: false, source, error: (error || 'no ignition count').slice(0, 200) });
+    };
+    if (IGNITION_CMD) {
+      execFile('/bin/sh', ['-c', IGNITION_CMD], { timeout: 10000, maxBuffer: 1 << 16 }, (err, out, errText) => done(out, 'command', errText?.toString().trim() || err?.message));
+    } else if (!process.env.AMBER_VERIFY) {
+      execFile(TARGET_SH, ['ssh', 'cat /data/edr/ignition'], { timeout: 15000, maxBuffer: 1 << 16 }, (err, out, errText) => done(out, 'target', errText?.toString().trim() || err?.message));
+    } else {
+      const dir = verifyDir();
+      if (!dir) { done('', 'none', 'AMBER_VERIFY names no -d directory; set AMBER_IGNITION_CMD'); return; }
+      fs.readFile(path.resolve(dir, 'ignition'), 'utf8', (err, text) => done(text, 'local', err ? `${path.join(dir, 'ignition')} is not readable` : ''));
+    }
+  });
+}
+let toolVersion = null;
+function readToolVersion() {
+  if (toolVersion) return Promise.resolve(toolVersion);
+  return new Promise((resolve) => {
+    execFile('git', ['-C', REPO, 'describe', '--always', '--dirty', '--abbrev=7'], { timeout: 5000 }, (err, out) => {
+      const v = err ? '' : out.toString().trim();
+      toolVersion = `Amber dashboard ${v || '(no git checkout)'}`;
+      resolve(toolVersion);
     });
   });
 }
@@ -285,6 +322,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/scenario' && req.method === 'POST') {
+    // a web page elsewhere must not start crashes: browsers send Origin on a cross-site POST,
+    // and only a same-origin page can send application/json without a preflight we never answer
+    const origin = req.headers.origin;
+    if (origin != null && !ORIGINS.has(origin)) { res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'foreign origin' })); return; }
+    const ctype = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (ctype !== 'application/json') { res.writeHead(415, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'send Content-Type: application/json' })); return; }
     let name = '';
     try { name = JSON.parse(await readBody(req)).name; } catch {}
     if (!SCENARIOS.has(name)) { res.writeHead(400).end('unknown scenario'); return; }
@@ -304,6 +347,13 @@ const server = http.createServer(async (req, res) => {
     if (!Number.isInteger(seq) || seq < 1) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'seq must be a positive integer' })); return; }
     const r = await runReader(seq);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(r));
+    return;
+  }
+
+  if (url.pathname === '/api/edr-info') {
+    const [ignition, tool] = await Promise.all([readIgnition(), readToolVersion()]);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      .end(JSON.stringify({ ok: true, tool, ignition, retrieved: new Date().toISOString() }));
     return;
   }
 
