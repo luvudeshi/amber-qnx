@@ -85,6 +85,10 @@ export class Shelf {
       items.push(this.block(r));
     });
     this.list.replaceChildren(...items);
+    if (!this.shown && recs.length) {            // open on the newest end of the shelf
+      this.shown = true;
+      this.list.parentElement.scrollLeft = this.list.parentElement.scrollWidth;
+    }
   }
 
   chain(r, linked, first) {
