@@ -50,6 +50,10 @@ int main(void)
     CHECK(pre.n_pre == EDR_PRE_SAMPLES);
     CHECK(pre.n_pre10 == EDR_PRE10_SAMPLES);
     CHECK(pre.n_dv == EDR_TRIGGER_SAMPLES);
+    /* The 5 s window sits inside one scenario, so it is 100 Hz with no holes.
+     * The 20 s window spans scenario restarts, which reset sim time. */
+    CHECK(pre.pre[EDR_PRE_SAMPLES - 1].t_ms - pre.pre[0].t_ms
+          == (EDR_PRE_SAMPLES - 1) * AMBER_SAMPLE_MS);
 
     /* frontal phase 2: full pulse, locked airbag event, chained to phase 1 */
     edr_store_path(dir, 1, EDR_PHASE_FULL, path, sizeof path);
@@ -115,5 +119,18 @@ int main(void)
     CHECK(access(path, F_OK) == 0);
     edr_store_path(dir, rec_cut.rec.seq, EDR_PHASE_FULL, path, sizeof path);
     CHECK(access(path, F_OK) != 0);
+
+    /* A later boot continues the chain from the pre file when phase 2 never landed. */
+    static edr_record_t cut_pre;
+    static recorder_t rec_resume;
+    edr_store_path(dir, rec_cut.rec.seq, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &cut_pre) == EDR_OK);
+    /* One vehicle clock for the whole 20 s, so the 10 Hz samples are 100 ms apart. */
+    CHECK(cut_pre.n_pre10 == EDR_PRE10_SAMPLES);
+    for (uint32_t i = 1; i < cut_pre.n_pre10; i++)
+        CHECK(cut_pre.pre10[i].t_ms == cut_pre.pre10[i - 1].t_ms + (1000u / EDR_PRE10_HZ));
+    CHECK(recorder_open(&rec_resume, dir, 4) == 0);
+    CHECK(rec_resume.next_seq == cut_pre.seq + 1);
+    CHECK(memcmp(rec_resume.last_hash, cut_pre.hash, 32) == 0);
     CHECK_DONE();
 }
