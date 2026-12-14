@@ -38,7 +38,9 @@ One crash produces up to two files on the same hash chain:
 
 The phase-2 file's `prev_hash` is the phase-1 file's hash, and the next event chains to the newest file of this one. So the chain is intact whether or not phase 2 made it to the disk.
 
-The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts.
+The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts. The `commit.log` line is written and synced after the commit, outside the deadline clock, so a power cut right after a record does not lose it.
+
+If phase 2 fails after phase 1 has committed, the sequence number is still used up: the next event commits as N+1, and the chain continues from the phase-1 file.
 
 ## Verify at boot: the only three outcomes
 
@@ -105,20 +107,22 @@ host/qemu/campaign.sh -n 50 --provision
 - Each run boots fresh, waits until the recorder is armed, starts the crash, lets `plug-pull.sh` cut the power, boots again, copies `/data/edr` out over ssh, and scores the copy with `score.py`.
 - The chain grows across runs, so a run whose new record left nothing on the disk would look like the previous run's record to `score.py`. The driver reads the newest seq on the disk before each crash. If no file of the new seq survived, it scores the run as absent, unless `score.py` finds the chain corrupt.
 - A boot that hangs is tried once more, then counted as a harness error, never as a verdict. A disk that will not mount after a cut counts as corrupt and stops the campaign.
-- Results go to `build/plug-pull/<stamp>/`. The published scorecards are in `docs/evidence/plug-pull-<N>/`: `summary.txt`, `verdicts.txt`, `runs.csv` and `meta.json`.
+- Results go to `build/plug-pull/<stamp>/` (or `--out`). The published scorecards are in `docs/evidence/plug-pull-*/`: `summary.txt`, `verdicts.txt`, `runs.csv` and `meta.json`. The published copies leave out each run's kill delay and the campaign's clock times; the seed reproduces the delays. The local results also hold `commit.log`, which records commit durations, so they stay unpublished.
 
 ## Results
 
-Both campaigns ran on the raw `sync=mandatory` disk, each starting from a freshly formatted disk, with a frontal crash.
+All three campaigns ran on the raw `sync=mandatory` disk with a frontal crash. The first two started from a freshly formatted disk; the third continued the chain already on it.
 
-| Campaign | Runs | Corrupt | Absent | Pre-only | Full | Phase-1 on time | Late | None | Harness errors |
-|---|---|---|---|---|---|---|---|---|---|
-| [plug-pull-20](evidence/plug-pull-20/) | 20 | 0 | 0 | 5 | 15 | 15 | 0 | 5 | 0 |
-| [plug-pull-50](evidence/plug-pull-50/) | 50 | 0 | 0 | 14 | 36 | 39 | 0 | 11 | 0 |
+| Campaign | Recorder | Runs | Corrupt | Absent | Pre-only | Full | Phase-1 on time | Late | None | Harness errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| [plug-pull-20](evidence/plug-pull-20/) | `commit.log` not synced | 20 | 0 | 0 | 5 | 15 | 15 | 0 | 5 | 0 |
+| [plug-pull-50](evidence/plug-pull-50/) | `commit.log` not synced | 50 | 0 | 0 | 14 | 36 | 39 | 0 | 11 | 0 |
+| [plug-pull-20-synced-log](evidence/plug-pull-20-synced-log/) | `commit.log` synced (f93e860) | 20 | 0 | 0 | 3 | 17 | 20 | 0 | 0 | 0 |
 
-- After every one of the 70 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
+- After every one of the 90 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
 - Each record was either whole or not there at all. No run ended with a torn or rejected file.
-- **Phase-1 none** does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, which the recorder appends without an `fsync`, so a cut can take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run of both campaigns the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`).
+- **Phase-1 none** in the first two campaigns does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, and the recorder then appended to it without an `fsync`, so a cut could take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`). The recorder now syncs the line, and in the third campaign every run's phase-1 verdict reached the disk.
+- No run came out cleanly absent: in every run the phase-1 file was already on the disk when the power went. These campaigns therefore do not exercise a cut inside the phase-1 commit. That branch (a leftover `.tmp` is removed and the store classifies as absent) is covered by the host tests in `tests/test_store.c`, not on the target.
 
 ## Limits
 

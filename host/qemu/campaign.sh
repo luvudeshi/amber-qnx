@@ -456,7 +456,8 @@ for i in $(seq 1 "$N"); do
   grep -E '^(amber-edr-disk|amber-verify):' "$RD/console-boot.log" >"$RD/boot-verify.txt"
   bv_result="$(grep -E '^amber-verify: (PASS|FAIL)' "$RD/console-boot.log" | tail -1 | sed 's/^amber-verify: //')"
   bv_outcome="$(sed -n 's/^amber-verify: outcome: //p' "$RD/console-boot.log" | tail -1)"
-  boot_verify="$(echo "${bv_result%% *} ${bv_outcome}" | tr ',' ';' | sed 's/ *$//')"
+  # the serial console ends lines with CR LF: drop the CRs before they reach runs.csv
+  boot_verify="$(echo "${bv_result%% *} ${bv_outcome}" | tr -d '\r' | tr ',' ';' | sed 's/ *$//')"
 
   # 5. copy and score
   if ! copy_records "$RD/records" && ! copy_records "$RD/records"; then
