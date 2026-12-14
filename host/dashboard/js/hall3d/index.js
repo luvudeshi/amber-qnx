@@ -586,7 +586,7 @@ export class Hall3D extends Hall {
       const od = new THREE.Vector3(Math.sin(ob.psi || 0), 0, Math.cos(ob.psi || 0));
       const on = new THREE.Vector3(od.z, 0, -od.x);
       pos = ob.pos.clone().addScaledVector(od, 7).addScaledVector(on, 2.6).add(new THREE.Vector3(0, 1.45, 0));
-      tgt = cpos.clone().lerp(ob.pos, 0.3).add(new THREE.Vector3(0, 0.5, 0));
+      tgt = cpos.clone().lerp(ob.pos, 0.42).add(new THREE.Vector3(0, 0.5, 0));
       fov = clamp(fovFor(ob.gap * 0.3 + 7, pos.distanceTo(tgt)), 12, 40);
       k = 3;
     } else {
@@ -631,7 +631,7 @@ export class Hall3D extends Hall {
     cam.fov = this.camState.fov;
     // shift the lens: up so the subject clears the cards at the bottom, and on the live
     // shots a little right, so the car sits in the left two-thirds, clear of the instrument card
-    this.lensShift(this.shot === 'side' ? 0.1 : 0.15, this.shot === 'side' || this.shot === 'after' ? 0 : 0.1);
+    this.lensShift(this.shot === 'side' ? 0.1 : 0.15, { track: 0.1, orbit: 0.1, after: 0.08, approach: -0.04 }[this.shot] || 0);
   }
 
   /** Shift the lens (as a view camera does): up by ky of the height, the subject left by kx of the width. */

@@ -142,8 +142,8 @@ function studioEnvironment(renderer) {
     panel(70, 2.6, [x * 0.99, 4.2, 0], [0, 4.2, 0], basic('#E8EEF8', 1.8 * side));       // soft upper box
   }
   for (const x of [-4.5, -1.5, 1.5, 4.5]) panel(0.5, 50, [x, 12, 0], [x, 0, 0], basic('#ffffff', 8));   // overhead strip banks
-  panel(10, 3.5, [0, 3, 30], [0, 1, 0], basic('#FFD9B0', 2.2));                                          // warm kicker ahead
-  panel(10, 3.5, [0, 3, -30], [0, 1, 0], basic('#B4CCFF', 1.6));                                         // cool behind
+  panel(10, 3.5, [0, 3, 30], [0, 1, 0], basic('#F6E6D2', 1.6));                                          // warm kicker ahead
+  panel(10, 3.5, [0, 3, -30], [0, 1, 0], basic('#DCE4F0', 1.1));                                         // cool behind
   const pm = new THREE.PMREMGenerator(renderer);
   const rt = pm.fromScene(s, 0.012, 0.1, 200);
   pm.dispose();
@@ -239,7 +239,7 @@ export class Stage {
   buildHall({ fd, fn, fa }) {
     const S = this.scene;
     // polished concrete: the worn-floor PBR set, sealed (lower roughness) and mirrored
-    const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.42, envMapIntensity: 0.5, metalness: 0, color: new THREE.Color('#7E7C77') });
+    const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.42, envMapIntensity: 0.32, metalness: 0, color: new THREE.Color('#7E7C77') });
     const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, tReflDepth: { value: this.mirror.rt.depthTexture }, uReflMat: { value: this.mirror.matrix }, uReflInv: { value: this.mirror.inv }, uReflOn: { value: 1 }, uBlurX: { value: 0 }, uReflTexel: { value: new THREE.Vector2(1 / 16, 1 / 16) } };
     floorMat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, refl);
