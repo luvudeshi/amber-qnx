@@ -5,7 +5,10 @@
  * other than crash-relative physics time from the record.
  * SPDX-License-Identifier: Apache-2.0 */
 import { h, minus } from '../util.js';
-import { MASS_KG, TRIGGER_KMH, LOCK_KMH, energyPerKg, stopping, at } from './physics.js';
+import {
+  MASS_KG, TRIGGER_KMH, LOCK_KMH, energyPerKg, stopping, at,
+  yawRateDps, slipAngle, bodyAttitude, roadWheelDeg, STEER_RATIO, WHEELBASE_M, LF_M, LR_M, C_REAR_NPR, ROLL_DEG_PER_G, PITCH_DEG_PER_G,
+} from './physics.js';
 
 /* Two palettes: dark glass over the picture (desktop), plaster below it (phones). Same hues;
  * the dark one lifted for contrast on near-black. */
@@ -14,10 +17,62 @@ const DARK = { INK: '#EEEFEB', INK2: '#A3A8AF', RULE: 'rgba(255,255,255,.2)', SP
 export const dark = () => matchMedia('(min-width: 761px)').matches;
 const pal = () => (dark() ? DARK : LIGHT);
 const TARGET = '#F2C200';
+const TRAIL_MS = 5000;     // the g-g trail: the last five seconds of the swerve or the stop
 const FONT_NUM = '"Barlow Condensed", "Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif';
 const FONT_UI = '"Barlow", "Avenir Next", "Segoe UI", system-ui, sans-serif';
 const num = (x, d = 0) => minus(Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const set = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+/* a row's explanatory line: shown under the number, and kept as the row's tooltip for the compact card */
+const setS = (el, t) => { set(el, t); const r = el.parentElement; if (r && r.title !== t) r.title = t; };
+const signed = (x, d = 0) => { const e = 0.5 * 10 ** -d; x = Math.abs(x) < e ? 0 : x; return (x > 0 ? '+' : '') + num(x, d); };
+
+/* The card's own layout rules, kept with the card: roomy at 1280-1920 px, a compact card
+ * (explanations in tooltips) when the window is narrow or short, so no text is crushed. */
+const CSS = `
+@media (min-width: 761px) {
+  .hall.three .phys.ph3 { width: clamp(300px, 23vw, 360px); pointer-events: auto; border-radius: 3px;
+    backdrop-filter: blur(10px) saturate(1.15); -webkit-backdrop-filter: blur(10px) saturate(1.15);
+    box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+  .ph3 .ph-live { grid-template-columns: 104px minmax(0, 1fr); }
+  .ph3 .ph-row, .ph3 .ph-row dt, .ph3 .ph-sub { min-width: 0; overflow-wrap: anywhere; }
+  .ph3 .ph-dyn { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 10px;
+    margin: 2px 0 0; padding-top: 8px; border-top: 1px solid var(--g-rule, rgba(255,255,255,.16)); }
+  .ph3 .ph-dyn h4 { grid-column: 1 / -1; margin: 0; font: 600 11px/1 var(--f-ui, inherit); letter-spacing: .08em; text-transform: uppercase; color: var(--g-ink-2);
+    display: flex; justify-content: space-between; gap: 8px; }
+  .ph3 .ph-dyn h4 small { font: 500 10.5px/1 var(--f-ui, inherit); letter-spacing: 0; text-transform: none; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph3 .dy { min-width: 0; cursor: help; }
+  .ph3 .dy dt { font-size: 11.5px; color: var(--g-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph3 .dy dt i { font-style: normal; opacity: .7; font-size: 10px; letter-spacing: .04em; margin-left: 3px; }
+  .ph3 .dy dd { margin: 0; display: flex; align-items: baseline; gap: 3px; white-space: nowrap; }
+  .ph3 .dy b { font: 700 19px/1.05 var(--f-num); font-variant-numeric: tabular-nums; color: var(--g-ink); }
+  .ph3 .dy span { font: 600 13px var(--f-num); color: var(--g-ink-2); }
+  .ph3 .dy .wheel { width: 15px; height: 15px; align-self: center; margin-right: 2px; transition: transform .08s linear; }
+  .ph3 .dy.hot b { color: #F2A33A; }
+  .ph3 .ph-crash .ph-list.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 761px) and (max-width: 1180px), (min-width: 761px) and (max-height: 760px) {
+  .hall.three .phys.ph3 { width: 262px; padding: 8px 10px 7px; }
+  .ph3 .ph-live { grid-template-columns: 78px minmax(0, 1fr); gap: 10px; }
+  .hall .phys.ph3 canvas.ph-gg { width: 78px; height: 78px; }
+  .hall .phys.ph3 canvas.ph-dv { height: 86px; }
+  .ph3 .ph-sub, .ph3 .ph-live .ph-cap { display: none; }
+  .ph3 .ph-row b { font-size: 18px; }
+  .ph3 .ph-unit { font-size: 13px; }
+  .ph3 .ph-list { gap: 5px; }
+  .ph3 .ph-list.two { gap: 6px 10px; margin-top: 4px; }
+  .ph3 .ph-row { cursor: help; }
+  .ph3 .ph-dyn h4 small { display: none; }
+  .ph3 .dy b { font-size: 17px; }
+  .ph3 .ph-dyn { gap: 5px 8px; padding-top: 6px; }
+  .ph3 .ph-legend { margin-top: 6px; padding-top: 5px; gap: 2px 10px; font-size: 11px; }
+  .ph3 .ph-note { font-size: 11px; line-height: 1.25; }
+  .ph3 .ph-dvwrap .ph-cap { font-size: 11px; }
+}`;
+function injectCss() {
+  if (document.getElementById('ph3-css')) return;
+  document.head.append(h('style', { id: 'ph3-css', text: CSS }));
+}
+const WHEEL_SVG = '<svg viewBox="-10 -10 20 20" aria-hidden="true"><circle r="8.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M-8 0h16M0 0v8" stroke="currentColor" stroke-width="2.2" fill="none"/><circle r="2.2" fill="currentColor"/></svg>';
 
 function sizeCanvas(c) {
   if (c.clientWidth < 24 || c.clientHeight < 12) return null;     // hidden or too small to draw
@@ -35,15 +90,29 @@ export class Hud {
       h('dt', { text: label }),
       h('dd', {}, h('b', { id, text: '–' }), unit ? h('span', { class: 'ph-unit', text: unit }) : null),
       subId ? h('dd', { class: 'ph-sub', id: subId }) : null);
+    const dyn = (label, id, unit, kind, wheel = false) => {
+      const dd = h('dd', {});
+      if (wheel) { const w = h('span', { class: 'wheel' }); w.innerHTML = WHEEL_SVG; dd.append(w); }
+      dd.append(h('b', { id, text: '–' }), h('span', { text: unit }));
+      return h('div', { class: 'dy', id: id + '-row' }, h('dt', {}, label, kind ? h('i', { text: kind }) : null), dd);
+    };
+    injectCss();
     this.gg = h('canvas', { class: 'ph-gg', 'aria-hidden': 'true' });
     this.gauge = h('canvas', { class: 'ph-gauge', 'aria-hidden': 'true' });
     this.dv = h('canvas', { class: 'ph-dv', 'aria-hidden': 'true' });
     this.live = h('section', { class: 'ph-live' },
-      h('div', { class: 'ph-ggwrap' }, this.gg, h('p', { class: 'ph-cap', text: 'Acceleration, 1 g circle' })),
+      h('div', { class: 'ph-ggwrap' }, this.gg, h('p', { class: 'ph-cap', text: 'g-g path, last 5 s; amber while braking' })),
       h('dl', { class: 'ph-list' },
         row('Kinetic energy', 'ph-ke', 'J/kg', 'ph-ke2'),
         row('Distance to stop', 'ph-stop', 'm', 'ph-stop2'),
-        h('div', { class: 'ph-row ph-trig' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }))));
+        h('div', { class: 'ph-row ph-trig', title: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }))),
+      this.dynEl = h('dl', { class: 'ph-dyn' }, h('h4', { title: 'Steering and lateral g are telemetry. calc: derived from telemetry by a stated formula. model: a single-track model with assumed car geometry.' }, 'Vehicle dynamics', h('small', { text: 'calc: from telemetry · model: assumed car' })),
+        dyn('Steering', 'dy-steer', '°', '', true),
+        dyn('Lateral', 'dy-lat', 'g', ''),
+        dyn('Yaw rate', 'dy-yaw', '°/s', 'calc'),
+        dyn('Body slip', 'dy-slip', '°', 'model'),
+        dyn('Roll', 'dy-roll', '°', 'model'),
+        dyn('Pitch', 'dy-pitch', '°', 'model')));
     this.crash = h('section', { class: 'ph-crash', hidden: true },
       h('div', { class: 'ph-dvwrap' }, h('p', { class: 'ph-cap', id: 'ph-dvcap', text: 'Delta-V from the sealed record, km/h' }), this.dv),
       h('dl', { class: 'ph-list two' },
@@ -56,9 +125,10 @@ export class Hud {
       h('span', { class: 'ph-key k-accel' }, 'Acceleration'),
       h('span', { class: 'ph-key k-dv', id: 'ph-key-dv', hidden: true }, 'Delta-V'));
     this.note = h('p', { class: 'ph-note', id: 'ph-note' });
-    this.el = h('aside', { class: 'phys', 'aria-label': 'Physics of the test' }, this.live, this.crash, this.legend, this.note);
+    this.el = h('aside', { class: 'phys ph3', 'aria-label': 'Physics of the test' }, this.live, this.crash, this.legend, this.note);
     hallEl.querySelector('.hall-ui').append(this.el);
     this.trail = [];
+    this.dynIn = null;
     this.mode = 'live';
     this.setNote('live');
   }
@@ -66,7 +136,7 @@ export class Hud {
   setNote(kind) {
     const t = kind === 'crash'
       ? `Crush, dummy, airbag and debris are illustrations driven by the sealed delta-V. The airbag is a simulated threshold; none is fitted.`
-      : `Arrows: 1 m per 20 km/h, 2 m per g. Body pitch and roll are illustrations.`;
+      : `Arrows: 1 m per 20 km/h, 2 m per g. Body pitch, roll and slip are model values from assumed car geometry; the body motion is an illustration.`;
     set(this.note, t);
   }
 
@@ -86,44 +156,110 @@ export class Hud {
     const $ = (id) => this.el.querySelector('#' + id);
     const e = energyPerKg(m.v);
     set($('ph-ke'), num(e, 0));
-    set($('ph-ke2'), `½v², a ${num(e / 9.80665, 1)} m drop; ${num((e * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed)`);
+    setS($('ph-ke2'), `½v², a ${num(e / 9.80665, 1)} m drop; ${num((e * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed)`);
     const st = stopping(m.v, m.ax, !!m.brake);
     set($('ph-stop'), m.v < 0.5 ? '0' : num(st.d, st.d < 10 ? 1 : 0));
-    set($('ph-stop2'), st.measured ? `v²/2a at the measured ${num(st.aG, 2)} g` : `v²/2a if it braked now at ${num(st.aG, 1)} g (assumed)`);
-    this.trail.push({ t: now, ax: m.ax, ay: m.ay });
-    while (this.trail.length && now - this.trail[0].t > 2000) this.trail.shift();
-    this.drawGG(m);
+    setS($('ph-stop2'), st.measured ? `v²/2a at the measured ${num(st.aG, 2)} g` : `v²/2a if it braked now at ${num(st.aG, 1)} g (assumed)`);
+    this.trail.push({ t: now, ax: m.ax, ay: m.ay, brake: !!m.brake });
+    while (this.trail.length && now - this.trail[0].t > TRAIL_MS) this.trail.shift();
+    this.drawGG(m, now);
+    this.updateDynamics(m, now);
     this.drawGauge(dvEst);
   }
 
-  drawGG(m) {
+  /**
+   * Vehicle dynamics from the hub (index.js), all fields optional: {steerDeg, latG, yawRateDps,
+   * slipDeg, rollDeg, pitchDeg, yawMeasured}. Without a recent call the card derives them itself
+   * from the live sample.
+   */
+  setDynamics(d) {
+    if (!d || typeof d !== 'object') return;
+    this.dynIn = { ...d, t: performance.now() };
+  }
+
+  updateDynamics(m, now) {
+    if (!this.dynEl) return;
+    const $ = (id) => this.el.querySelector('#' + id);
+    const fin = (x) => typeof x === 'number' && Number.isFinite(x);
+    const d = this.dynIn && now - this.dynIn.t < 600 ? this.dynIn : {};
+    const v = Number(m.v) || 0;
+    const steer = fin(d.steerDeg) ? d.steerDeg : Number(m.steer) || 0;
+    const lat = fin(d.latG) ? d.latG : Number(m.ay) || 0;
+    const yawTel = fin(m.yaw_rate_dps) ? m.yaw_rate_dps : fin(m.yaw) ? m.yaw : null;
+    const yawMeasured = d.yawMeasured === true || (!fin(d.yawRateDps) && yawTel != null);
+    const yaw = fin(d.yawRateDps) ? d.yawRateDps : yawTel != null ? yawTel : yawRateDps(lat, v);
+    const slip = fin(d.slipDeg) ? d.slipDeg : slipAngle(lat, v, steer);
+    const att = bodyAttitude(Number(m.ax) || 0, lat);
+    const roll = fin(d.rollDeg) ? d.rollDeg : att.rollDeg;
+    const pitch = fin(d.pitchDeg) ? d.pitchDeg : att.pitchDeg;
+    const put = (id, val, dp, tip, hot = false) => {
+      set($(id), signed(val, dp));
+      const r = $(id + '-row'); if (r.title !== tip) r.title = tip;
+      r.classList.toggle('hot', hot);
+    };
+    const rw = roadWheelDeg(steer);
+    const wheel = this.dynEl.querySelector('.wheel');
+    if (wheel) wheel.style.transform = `rotate(${(-steer).toFixed(1)}deg)`;
+    put('dy-steer', steer, 0, `Steering-wheel angle from telemetry, + is left. Road wheels about ${num(rw, 1)}° (÷ ${STEER_RATIO}, assumed ratio).`);
+    put('dy-lat', lat, 2, 'Lateral acceleration from telemetry, g.', Math.abs(lat) > 0.6);
+    this.dynEl.querySelector('#dy-yaw-row i').textContent = yawMeasured ? '' : 'calc';
+    put('dy-yaw', yaw, 1, yawMeasured ? 'Yaw rate from telemetry, degrees per second.'
+      : `Yaw rate ψ′ = a_y·g / v (steady cornering), from the measured lateral g and speed.`);
+    put('dy-slip', slip, 1, `Body slip β, the angle between where the car points and where it travels. Single-track model: β = a_y·(l_r / v² − m·l_f / (C_r·L)), with assumed L ${WHEELBASE_M} m, l_f ${LF_M} m, l_r ${num(LR_M, 1)} m, m ${num(MASS_KG)} kg, C_r ${num(C_REAR_NPR / 1000)} kN/rad.`, Math.abs(slip) > 3);
+    put('dy-roll', roll, 1, `Body roll, leaning away from the turn. Model: ${ROLL_DEG_PER_G}°/g × lateral g (assumed gradient); the 3D body roll is an illustration.`);
+    put('dy-pitch', pitch, 1, `Body pitch, + is nose down. Model: ${PITCH_DEG_PER_G}°/g × deceleration (assumed gradient); the 3D body pitch is an illustration.`);
+  }
+
+  drawGG(m, now = performance.now()) {
     const sz = sizeCanvas(this.gg); if (!sz) return;
     const { g, w, h: H } = sz;
-    const { INK, INK2, RULE, ACCEL, DOT } = pal();
-    const cx = w / 2, cy = H / 2, R = Math.min(w, H) / 2 - 6;
+    const { INK, INK2, RULE, ACCEL, DV, DOT } = pal();
+    const small = w < 90;
+    const cx = w / 2, cy = H / 2, R = Math.min(w, H) / 2 - (small ? 4 : 6);
     g.clearRect(0, 0, w, H);
+    // the friction circle: 1 g (solid) and 0.5 g (dashed), forward up, left to the left
+    const grad = g.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
+    grad.addColorStop(0, 'rgba(255,255,255,0)'); grad.addColorStop(1, dark() ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.04)');
+    g.fillStyle = grad; g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.fill();
     g.lineWidth = 1; g.strokeStyle = RULE;
     g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
     g.setLineDash([2, 3]); g.beginPath(); g.arc(cx, cy, R / 2, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
     g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
-    // screen: forward is up, left is left
     const P = (ax, ay) => [cx - Math.max(-1.2, Math.min(1.2, ay)) * R, cy - Math.max(-1.2, Math.min(1.2, ax)) * R];
-    g.strokeStyle = ACCEL; g.lineCap = 'round';
-    for (let i = 1; i < this.trail.length; i++) {
+    // the trail: the last seconds of the path through the circle; braking samples in amber
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    const n = this.trail.length;
+    let peak = null;
+    for (let i = 1; i < n; i++) {
       const a = this.trail[i - 1], b = this.trail[i];
-      g.globalAlpha = i / this.trail.length * 0.6;
-      g.lineWidth = 2;
+      const age = (now - b.t) / TRAIL_MS;
+      g.globalAlpha = Math.max(0.06, 0.85 * (1 - age) ** 1.4);
+      g.strokeStyle = b.brake ? DV : ACCEL;
+      g.lineWidth = small ? 1.6 : 2.2;
       g.beginPath(); g.moveTo(...P(a.ax, a.ay)); g.lineTo(...P(b.ax, b.ay)); g.stroke();
     }
+    for (const s of this.trail) { const k = Math.hypot(s.ax, s.ay); if (!peak || k > peak.k) peak = { k, s }; }
     g.globalAlpha = 1;
+    // the largest combined g on the trail: a hollow ring
+    if (peak && peak.k > 0.15) {
+      const [px, py] = P(peak.s.ax, peak.s.ay);
+      g.strokeStyle = INK; g.lineWidth = 1.2; g.beginPath(); g.arc(px, py, small ? 4 : 5.5, 0, 7); g.stroke();
+    }
     const [x, y] = P(m.ax, m.ay);
-    g.fillStyle = DOT; g.beginPath(); g.arc(x, y, 5.5, 0, 7); g.fill();
-    g.fillStyle = ACCEL; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill();
-    g.font = `600 12px ${FONT_UI}`; g.fillStyle = INK2; g.textAlign = 'center';
-    g.fillText('brake', cx, cy + R - 4 > H - 2 ? H - 2 : cy + R + 0);
+    g.fillStyle = DOT; g.beginPath(); g.arc(x, y, small ? 4.5 : 5.5, 0, 7); g.fill();
+    g.fillStyle = m.brake ? DV : ACCEL; g.beginPath(); g.arc(x, y, small ? 3.2 : 4, 0, 7); g.fill();
+    g.font = `600 ${small ? 9 : 10}px ${FONT_UI}`; g.fillStyle = INK2; g.textBaseline = 'middle';
+    g.textAlign = 'center';
+    g.fillText('brake', cx, Math.min(H - 5, cy + R - (small ? 6 : 8)));
+    if (!small) {
+      g.fillText('accel', cx, cy - R + 8);
+      g.textAlign = 'left'; g.fillText('L', cx - R + 3, cy - 7);
+      g.textAlign = 'right'; g.fillText('R', cx + R - 3, cy - 7);
+      g.textAlign = 'left'; g.fillText('1 g', cx + R * 0.72, cy + R * 0.78);
+    }
     const mag = Math.hypot(m.ax, m.ay);
-    g.font = `700 15px ${FONT_NUM}`; g.fillStyle = INK; g.textAlign = 'right';
-    g.fillText(`${num(mag, 2)} g`, w - 2, 13);
+    g.font = `700 ${small ? 12 : 15}px ${FONT_NUM}`; g.fillStyle = INK; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+    g.fillText(`${num(mag, 2)} g`, w - 1, small ? 10 : 13);
   }
 
   drawGauge(dv) {
@@ -159,16 +295,16 @@ export class Hud {
     const gi = ms > 0 ? Math.abs(P.g[Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)))]) : 0;
     set($('ph-g').parentElement.previousElementSibling, done ? 'Peak deceleration, 10 ms' : 'Deceleration, 10 ms');
     set($('ph-g'), num(done ? P.peakG : gi, 1));
-    set($('ph-g2'), done
+    setS($('ph-g2'), done
       ? `At ${P.peakAt[0]}–${P.peakAt[1]} ms, from the delta-V slope`
       : ms >= P.peakAt[1] ? `Peak ${num(P.peakG, 1)} g at ${P.peakAt[0]}–${P.peakAt[1]} ms, from the delta-V slope`
         : `Peak so far ${num(pk, 1)} g, from the delta-V slope`);
     const v = P.v0 + at(P.dv, ms);
     const dE = 0.5 * ((P.v0 / 3.6) ** 2 - (v / 3.6) ** 2);
     set($('ph-e'), num(Math.max(0, dE), 1));
-    set($('ph-e2'), `½(v₀² − v²), a ${num(Math.max(0, dE) / 9.80665, 1)} m drop; ${num((Math.max(0, dE) * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed); some of it moves what was hit`);
+    setS($('ph-e2'), `½(v₀² − v²), a ${num(Math.max(0, dE) / 9.80665, 1)} m drop; ${num((Math.max(0, dE) * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed); some of it moves what was hit`);
     set($('ph-s'), num(at(P.s, ms), 2));
-    set($('ph-s2'), `∫v dt from ${num(P.v0, 1)} km/h`);
+    setS($('ph-s2'), `∫v dt from ${num(P.v0, 1)} km/h`);
     set($('ph-dvcap'), P.trigger != null && ms >= P.trigger
       ? `Delta-V from the sealed record, km/h. Part 563 trigger at ${P.trigger} ms (shaded: its 150 ms window)`
       : 'Delta-V from the sealed record, km/h');
@@ -180,11 +316,11 @@ export class Hud {
       // after the replay: the largest forward excursion is the headline
       set($('ph-o').parentElement.previousElementSibling, P.belted ? 'Occupant, belted' : 'Occupant, unbelted');
       set($('ph-o'), `${num(occMax * 100, 0)} cm`);
-      set($('ph-o2'), `Furthest forward in the car (model)${oiv}`);
+      setS($('ph-o2'), `Furthest forward in the car (model)${oiv}`);
     } else {
       set($('ph-o').parentElement.previousElementSibling, 'Occupant');
       set($('ph-o'), P.belted ? 'Belted' : 'Unbelted');
-      set($('ph-o2'), `${P.belted ? 'Moves' : 'Flies'} ${num(Math.max(0, occ) * 100, 0)} cm forward in the car (model), most so far ${num(occMax * 100, 0)} cm${oiv}`);
+      setS($('ph-o2'), `${P.belted ? 'Moves' : 'Flies'} ${num(Math.max(0, occ) * 100, 0)} cm forward in the car (model), most so far ${num(occMax * 100, 0)} cm${oiv}`);
     }
     this.drawDv(P, ms);
   }
