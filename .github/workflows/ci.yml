@@ -1,0 +1,58 @@
+# Amber CI: host-side checks only.
+#
+# The QNX-only programs (edr-mgr, decoy-infotainment, edr-ctl) and the QNX
+# builds of the others need the QNX SDP 8.0 (qcc, libsecpol, libslog2), which
+# is licensed and is not available here. They are built locally with
+# docker/build.sh. CI builds and tests the portable code on macOS and Linux:
+# the recorder, store, record format, verifier and JSON writer, the crash
+# detector and the simulator, plus the node and python tools.
+#
+# SPDX-License-Identifier: Apache-2.0
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: make check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tool versions
+        run: |
+          cc --version | head -1
+          clang --version | head -1
+          node --version
+          python3 --version
+      - name: make check (unit tests, ASan+UBSan, crash points, fuzz smoke, node and python tests)
+        run: make check CFLAGS_EXTRA=-Werror
+      - name: clang static analyzer (src/common, src/edr-verify)
+        run: make analyze
+
+  fuzz:
+    name: libFuzzer (ubuntu, 60 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the fuzzer
+        run: make HOST=1 fuzz-libfuzzer FUZZ_CC=clang FUZZ_TIME=60
