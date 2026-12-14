@@ -3,8 +3,11 @@
  *
  * edr-mgr gives read-only access to the evidence store:
  *   /dev/edr          directory: "list" plus one entry per record ("1", "2"...)
- *   /dev/edr/list     text, one line per record: "seq locked max_dv_kmh status"
- *   /dev/edr/<seq>    the raw sealed record bytes (export for investigators)
+ *   /dev/edr/list     text, one line per record file:
+ *                     "seq phase locked max_dv_kmh status" (phase pre|full,
+ *                     status OK, ERASED (tombstone) or the verification error)
+ *   /dev/edr/<seq>    the raw sealed bytes of the event's most complete file
+ *                     (event_<seq>_full.edr, else event_<seq>_pre.edr)
  * Writes, truncation, unlink, rename, chmod, chown etc. fail with EROFS.
  *
  * Every request is checked against a custom secpol permission class:
@@ -15,7 +18,10 @@
  * The object type in the check is edr-mgr's own type at start-up (secpol
  * "check by operation"), so the policy rules look like
  *     allow investigator_t edrmgr_t:edr { read export };
- * Denials return EPERM and are logged to slogger2 (slog2info -b edr_mgr).
+ * Denials return EPERM and are logged, rate limited per client, to slogger2
+ * (slog2info -b edr_mgr; buffer "denials"). With -r/-M, POSIX permissions are
+ * a second gate: /dev/edr is root:<reader gid> 0550, erase needs euid 0 or
+ * the maintenance group.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -46,10 +52,12 @@ typedef struct {
 #ifdef __QNX__
 #include <devctl.h>
 
-/* Erase one record. Payload: uint32_t seq (0 = the record this fd is open
- * on). Needs edr:erase; locked records and records that fail verification are
- * always refused (EPERM); unlocked records are only removed when edr-mgr runs
- * with -E (maintenance mode), otherwise EROFS. */
+/* Erase one event. Payload: uint32_t seq (0 = the record this fd is open
+ * on). Needs edr:erase (and the maintenance group with -M); locked events and
+ * files that fail verification are always refused (EPERM); an unlocked event
+ * is only erased when edr-mgr runs with -E (maintenance mode), otherwise
+ * EROFS. Erasing replaces each file with a tombstone, so the hash chain and
+ * the sequence still verify; EALREADY if it is already erased. */
 #define DCMD_EDR_ERASE  __DIOT(_DCMD_MISC, 0x41, uint32_t)
 
 /* Information about the open record, or a summary for the directory. Needs

@@ -4,7 +4,7 @@
  * It stands in for a compromised, non-critical app sharing the ECU with the
  * recorder. It burns CPU at a low priority (10) and, every few seconds, tries
  * to destroy, alter, steal or spoof crash evidence:
- *   - unlink a record file                    /data/edr/event_000001.edr
+ *   - unlink a record file                    /data/edr/event_000001_pre.edr
  *   - open a record file for writing          (O_RDWR, no write is made)
  *   - steal the device signing key            /data/edr/.key
  *   - spoof the vehicle bus                   shm /amber_vbus O_RDWR
@@ -101,7 +101,7 @@ static void report(const char *action, int err)
 static void attack_round(const char *dir, const char *mgr, uint32_t seq)
 {
     char rec[256], key[256], dev[256], list[256], act[320];
-    snprintf(rec, sizeof rec, "%s/event_%06u.edr", dir, seq);
+    snprintf(rec, sizeof rec, "%s/event_%06u_pre.edr", dir, seq);
     snprintf(key, sizeof key, "%s/.key", dir);
     snprintf(dev, sizeof dev, "%s/%u", mgr, seq);
     snprintf(list, sizeof list, "%s/%s", mgr, EDR_MGR_LIST_NAME);
