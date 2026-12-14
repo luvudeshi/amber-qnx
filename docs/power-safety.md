@@ -68,11 +68,17 @@ A power-cut test only proves something if the power cut is honest at every layer
 - **QEMU must not cache writes.** With `cache=directsync`, every guest write reaches the host file before QEMU acknowledges it, so killing QEMU loses nothing the guest believed was written.
 - **The disk format must not add its own layer.** A raw image has no format metadata of its own (a vmdk or qcow2 does), so the bytes on the host file are exactly the guest's disk.
 - **fs-qnx6 must require a disk that can sync.** fs-qnx6's `sync=` option sets the required disk sync capability (`mandatory`, `optional` or `none`). With `sync=mandatory` the filesystem insists that the device can flush its write cache, which the Power-Safe guarantee depends on.
-- **Inode checksums.** `mkqnx6fs -o+icheck` and the mount option `icheck=enable` protect inodes with checksums, so damaged metadata is detected instead of trusted.
+- **Inode checksums.** The disk is formatted with `mkqnx6fs -I crc32` (crc32 inode checksums) and mounted with `icheck=enable`, so damaged metadata is detected instead of trusted.
 
 The standard `mkqnximage` image has one vmdk disk with boot, system and data partitions. Amber puts the evidence on a second, raw disk with its own fs-qnx6 filesystem, mounted at `/data/edr`.
 
-<!-- TODO(integrate): describe the evidence disk exactly as host/qemu/run.sh and image/* now set it up: the QEMU -drive line (format=raw, cache=directsync, aio=threads on macOS), the mkqnx6fs options, the mount line (sync=mandatory, icheck=enable), where the disk image file lives and how it is created. Do not add any timing. -->
+How the evidence disk is set up:
+
+- **The file.** `<vm>/edr-raw.img`, 64 MiB of raw bytes. It sits in the VM directory, not in `output/`, so rebuilding the image keeps the records.
+- **QEMU.** [`host/qemu/run.sh`](../host/qemu/run.sh) attaches it as the second disk: `-drive file=edr-raw.img,format=raw,cache=directsync,aio=threads,if=ide,index=1,id=edr0`. The image's disk driver is `devb-eide`, so the guest sees it as `/dev/hd1`. `run.sh` refuses to boot without it.
+- **Format, once.** [`host/qemu/provision-edr-disk.sh`](../host/qemu/provision-edr-disk.sh) writes the zero-filled image and boots the VM. It checks a random marker in the first sector, so it can only format the new disk, then runs `mkqnx6fs -q -I crc32 -R 0750:60:60 -v amber-edr /dev/hd1` (inode checksums, root directory `edr:edr` 0750). Nothing else formats the disk.
+- **Mount, every boot.** The SLM component `amber-edr-disk` runs before the boot check, the recorder and edr-mgr. It runs `chkqnx6fs -v /dev/hd1` (check only), then `mount -t qnx6 -o sync=mandatory,icheck=enable /dev/hd1 /data/edr`. `df -g /data/edr` on the target shows the options.
+- **If it does not mount.** The console shows `amber-edr-disk: ERROR` lines and nothing is repaired or reformatted. The system disk has no `/data/edr` directory underneath, so no record can land there, and the recorder's start script refuses to run unless `/data/edr` is the mounted evidence disk.
 
 ## The plug-pull campaign
 
