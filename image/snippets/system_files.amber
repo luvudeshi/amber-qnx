@@ -128,6 +128,8 @@ exec __AMBER_BIN__/edr-recorder "$@"
 }
 
 # Boot-time evidence check. Runs as user edr before the recorder starts.
+# -K: a store that holds records must have a pubkey to pin them against; a
+# freshly provisioned, empty disk passes as cleanly absent.
 # Always exits 0 so the recorder still starts; the verdict goes to the console.
 [uid=0 gid=0 perms=0755] bin/amber-boot-verify = {
 #!/bin/sh
@@ -137,7 +139,7 @@ if [ $? -ne 0 ]; then
     exit 0
 fi
 echo amber-verify: checking __AMBER_EDR_DIR__
-out=`__AMBER_BIN__/edr-verify -c -d __AMBER_EDR_DIR__ 2>&1`
+out=`__AMBER_BIN__/edr-verify -c -K -d __AMBER_EDR_DIR__ 2>&1`
 rc=$?
 echo "$out" | while read -r line; do echo "amber-verify: $line"; done
 if [ $rc -eq 0 ]; then
