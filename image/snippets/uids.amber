@@ -5,3 +5,4 @@
 #define __AMBER_VBUS_GID__    64
 #define __AMBER_READ_GID__    65
 #define __AMBER_MAINT_GID__   66
+#define __AMBER_TECH_ID__     67
