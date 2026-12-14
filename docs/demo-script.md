@@ -30,6 +30,7 @@ Run `host/demo.sh` and fix anything it marks `fix`. It checks the VM, the dashbo
 - [ ] **Terminal.** One window, the same size, dark theme, font 18 pt or larger, prompt shortened (`PS1='$ '`), cleared. Prepare the commands of shots 3, 6 and 7 in your shell history.
 - [ ] **Recorder.** QuickTime: File > New Screen Recording > Options: no microphone if you add the voice-over later, record the selected window or a 1440 x 900 region. OBS: canvas and output 1440 x 900, 30 fps, MP4 or MKV, CRF/quality "high", desktop audio off.
 - [ ] **Quiet machine.** Do Not Disturb on, no notifications, no Dock bouncing, mouse pointer parked when you are not clicking.
+- [ ] **No host load while recording.** The VM is emulated, so when the host is busy the whole VM pauses, and the recorder counts those pauses as late ticks (and a seal can come out late). Keep the Mac on power with the lid open, stop builds, campaigns, other dashboards' captures and any other agent's work on the VM, and close other Chrome windows. Warm Ollama before, not during, a take. Reboot the VM just before recording so the dashboard's "since it armed" tick counts start at zero. Before each take, check the "Recorder ticks (100 Hz) on time / late / missed" row: if the late count is more than a handful, keep that row out of frame (shot 4 films the live traces above it) or reboot and retake. If a crash on the shelf shows "Sealed, but after the 100 ms deadline", don't film it as on time.
 - [ ] **Cue sheet.** In a second terminal, run `host/demo.sh scenes highway frontal`. Each time you press Enter it sends the next scenario, so you don't have to scroll to the buttons.
 - [ ] **Cold-open clip.** `docs/img/hero-crash.mp4` (the crash-to-seal clip) is in the repo. If it is not there yet, film the dashboard's crash-to-seal sequence from shot 5 a second time and use the last 8 seconds of it.
 - [ ] **Numbers for the end card.** Copy them from the numbers strip at the top of [README.md](../README.md) on the day you record, so the card matches the published evidence. Don't type them from memory.
@@ -54,7 +55,7 @@ Times are cumulative. Narration is about 2.5 words per second, so each line fits
 
 Shot 6: say "whole" only if the new record is on the shelf (phase 1 only or full). If the event is cleanly absent (the cut came before the seal), say "cleanly absent, never corrupt" instead, or retake. If the boot check says `FAIL`, stop and keep the evidence: that is a finding, not a retake.
 
-Shot 7: *N* is the number of runs in the campaign you show, and the counts must match the README strip. Say "zero corrupt" only if the panel or terminal shows `corrupt=0`.
+Shot 7: the power-cut panel shows only the newest campaign (20 cuts), while the README strip adds up all four (110). Pick one and say it: "110 times across four campaigns" over the README strip numbers (or an overlay of them), or "20 times" if the panel stays on screen. Don't mix the two. Say "zero corrupt" only if what is on screen shows `corrupt=0` or 0 corrupt.
 
 Shot 10: make the repository public before the video is published, or the URL leads nowhere.
 
