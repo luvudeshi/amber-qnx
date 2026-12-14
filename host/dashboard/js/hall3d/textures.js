@@ -73,17 +73,26 @@ export function runwayTexture() {
   return t;
 }
 
-/** The impact zone: a hatched box and a yellow/black contact line, one texture 8 x 8 m. */
+/** The impact zone: a painted box, a 1 m floor target grid with calibration crosses, one texture 8 x 8 m. */
 export function impactZoneTexture() {
   const PX = 64, S = 8 * PX;
   const [c, g] = canvas(S, S);
   g.strokeStyle = '#F4F3EE'; g.lineWidth = 0.08 * PX;
   g.strokeRect(0.3 * PX, 0.3 * PX, S - 0.6 * PX, S - 0.6 * PX);
-  g.save();
-  g.beginPath(); g.rect(0.3 * PX, 0.3 * PX, S - 0.6 * PX, S - 0.6 * PX); g.clip();
-  g.lineWidth = 0.05 * PX; g.globalAlpha = 0.55;
-  for (let k = -S; k < 2 * S; k += 0.6 * PX) { g.beginPath(); g.moveTo(k, 0); g.lineTo(k + S, S); g.stroke(); }
-  g.restore();
+  // the target grid: thin lines every metre, a small cross at each node
+  g.globalAlpha = 0.2; g.lineWidth = 0.014 * PX;
+  for (let k = 1; k < 8; k++) {
+    g.beginPath(); g.moveTo(k * PX, 0.3 * PX); g.lineTo(k * PX, S - 0.3 * PX); g.stroke();
+    g.beginPath(); g.moveTo(0.3 * PX, k * PX); g.lineTo(S - 0.3 * PX, k * PX); g.stroke();
+  }
+  g.globalAlpha = 0.7; g.lineWidth = 0.03 * PX;
+  for (let i = 1; i < 8; i++) for (let j = 1; j < 8; j++) {
+    const x = i * PX, y = j * PX, l = 0.12 * PX;
+    g.beginPath(); g.moveTo(x - l, y); g.lineTo(x + l, y); g.moveTo(x, y - l); g.lineTo(x, y + l); g.stroke();
+  }
+  // the contact line, calibration yellow, across the box at the obstacle's face (the plane sits 5 m / 3 m either side of it)
+  g.globalAlpha = 1; g.fillStyle = TARGET;
+  g.fillRect(0.3 * PX, 5 * PX - 0.04 * PX, S - 0.6 * PX, 0.08 * PX);
   const r = noiseRng(3);
   g.globalCompositeOperation = 'destination-out';
   for (let i = 0; i < 4000; i++) { g.globalAlpha = 0.2 + r() * 0.5; g.fillRect(r() * S, r() * S, 1 + r() * 3, 1 + r() * 3); }
@@ -94,10 +103,10 @@ export function impactZoneTexture() {
 export function gridWallTexture() {
   const PX = 128, S = 4 * PX;
   const [c, g] = canvas(S, S);
-  g.fillStyle = '#E9EAE6'; g.fillRect(0, 0, S, S);
+  g.fillStyle = '#2E3135'; g.fillRect(0, 0, S, S);
   const r = noiseRng(11);
-  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(36,39,44,${0.012 + r() * 0.02})`; g.fillRect(r() * S, r() * S, 2 + r() * 10, 2 + r() * 10); }
-  g.fillStyle = 'rgba(160,163,157,.55)';
+  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(0,0,0,${0.03 + r() * 0.05})`; g.fillRect(r() * S, r() * S, 2 + r() * 10, 2 + r() * 10); }
+  g.fillStyle = 'rgba(206,210,214,.5)';
   for (let k = 0; k <= 40; k++) {
     const p = Math.round((k / 40) * S);
     const major = k % 5 === 0;

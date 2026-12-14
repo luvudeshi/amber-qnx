@@ -7,7 +7,13 @@
 import { h, minus } from '../util.js';
 import { MASS_KG, TRIGGER_KMH, LOCK_KMH, energyPerKg, stopping, at } from './physics.js';
 
-const INK = '#24272C', INK2 = '#5B6068', RULE = '#B9BBB5', SPEED = '#2F5BD3', ACCEL = '#A23B72', DV = '#B8650F', TARGET = '#F2C200';
+/* Two palettes: dark glass over the picture (desktop), plaster below it (phones). Same hues;
+ * the dark one lifted for contrast on near-black. */
+const LIGHT = { INK: '#24272C', INK2: '#5B6068', RULE: '#B9BBB5', SPEED: '#2F5BD3', ACCEL: '#A23B72', DV: '#B8650F', WIN: 'rgba(242,194,0,.22)', DOT: '#fff', CHIP: 'rgba(236,237,233,.92)' };
+const DARK = { INK: '#EEEFEB', INK2: '#A3A8AF', RULE: 'rgba(255,255,255,.2)', SPEED: '#7FA3FF', ACCEL: '#EE7DB8', DV: '#F2A33A', WIN: 'rgba(242,194,0,.16)', DOT: '#0E0F12', CHIP: 'rgba(14,15,18,.85)' };
+export const dark = () => matchMedia('(min-width: 761px)').matches;
+const pal = () => (dark() ? DARK : LIGHT);
+const TARGET = '#F2C200';
 const FONT_NUM = '"Barlow Condensed", "Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif';
 const FONT_UI = '"Barlow", "Avenir Next", "Segoe UI", system-ui, sans-serif';
 const num = (x, d = 0) => minus(Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -39,21 +45,19 @@ export class Hud {
         row('Distance to stop', 'ph-stop', 'm', 'ph-stop2'),
         h('div', { class: 'ph-row ph-trig' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8' }))));
     this.crash = h('section', { class: 'ph-crash', hidden: true },
-      h('div', { class: 'ph-dvwrap' }, h('p', { class: 'ph-cap', text: 'Delta-V from the sealed record, km/h' }), this.dv),
+      h('div', { class: 'ph-dvwrap' }, h('p', { class: 'ph-cap', id: 'ph-dvcap', text: 'Delta-V from the sealed record, km/h' }), this.dv),
       h('dl', { class: 'ph-list two' },
         row('Deceleration, 10 ms', 'ph-g', 'g', 'ph-g2'),
         row('Energy absorbed', 'ph-e', 'J/kg', 'ph-e2'),
         row('Car travel', 'ph-s', 'm', 'ph-s2'),
         row('Occupant', 'ph-o', '', 'ph-o2')));
     this.legend = h('p', { class: 'ph-legend' },
-      h('span', { class: 'ph-key', style: `--c:${SPEED}` }, 'Velocity'),
-      h('span', { class: 'ph-key', style: `--c:${ACCEL}` }, 'Acceleration'),
-      h('span', { class: 'ph-key', style: `--c:${DV}`, id: 'ph-key-dv', hidden: true }, 'Delta-V'));
+      h('span', { class: 'ph-key k-speed' }, 'Velocity'),
+      h('span', { class: 'ph-key k-accel' }, 'Acceleration'),
+      h('span', { class: 'ph-key k-dv', id: 'ph-key-dv', hidden: true }, 'Delta-V'));
     this.note = h('p', { class: 'ph-note', id: 'ph-note' });
     this.el = h('aside', { class: 'phys', 'aria-label': 'Physics of the test' }, this.live, this.crash, this.legend, this.note);
     hallEl.querySelector('.hall-ui').append(this.el);
-    this.credit = h('p', { class: 'credit', text: 'Car: “Car Concept” by Eric Chadwick / Darmstadt Graphics Group, CC-BY 4.0. Cone: hinndia, CC-BY 4.0. Both via Khronos glTF Sample Assets, modified. HDRI and concrete: Poly Haven, CC0.' });
-    (document.querySelector('.foot') || hallEl).append(this.credit);
     this.trail = [];
     this.mode = 'live';
     this.setNote('live');
@@ -83,7 +87,7 @@ export class Hud {
     const e = energyPerKg(m.v);
     set($('ph-ke'), num(e, 0));
     set($('ph-ke2'), `½v², a ${num(e / 9.80665, 1)} m drop; ${num((e * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed)`);
-    const st = stopping(m.v, m.ax);
+    const st = stopping(m.v, m.ax, !!m.brake);
     set($('ph-stop'), m.v < 0.5 ? '0' : num(st.d, st.d < 10 ? 1 : 0));
     set($('ph-stop2'), st.measured ? `v²/2a at the measured ${num(st.aG, 2)} g` : `v²/2a if it braked now at ${num(st.aG, 1)} g (assumed)`);
     this.trail.push({ t: now, ax: m.ax, ay: m.ay });
@@ -95,6 +99,7 @@ export class Hud {
   drawGG(m) {
     const sz = sizeCanvas(this.gg); if (!sz) return;
     const { g, w, h: H } = sz;
+    const { INK, INK2, RULE, ACCEL, DOT } = pal();
     const cx = w / 2, cy = H / 2, R = Math.min(w, H) / 2 - 6;
     g.clearRect(0, 0, w, H);
     g.lineWidth = 1; g.strokeStyle = RULE;
@@ -112,7 +117,7 @@ export class Hud {
     }
     g.globalAlpha = 1;
     const [x, y] = P(m.ax, m.ay);
-    g.fillStyle = '#fff'; g.beginPath(); g.arc(x, y, 5.5, 0, 7); g.fill();
+    g.fillStyle = DOT; g.beginPath(); g.arc(x, y, 5.5, 0, 7); g.fill();
     g.fillStyle = ACCEL; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill();
     g.font = `600 12px ${FONT_UI}`; g.fillStyle = INK2; g.textAlign = 'center';
     g.fillText('brake', cx, cy + R - 4 > H - 2 ? H - 2 : cy + R + 0);
@@ -124,10 +129,11 @@ export class Hud {
   drawGauge(dv) {
     const sz = sizeCanvas(this.gauge); if (!sz) return;
     const { g, w, h: H } = sz;
+    const { INK, ACCEL, DV, RULE } = pal();
     g.clearRect(0, 0, w, H);
     const MAX = 10, X = (k) => 1 + (Math.min(MAX, Math.max(0, k)) / MAX) * (w - 44);
     const y = 6, bh = 8;
-    g.fillStyle = 'rgba(36,39,44,.1)'; g.fillRect(1, y, w - 44, bh);
+    g.fillStyle = RULE; g.fillRect(1, y, w - 44, bh);
     const v = Math.abs(dv);
     g.fillStyle = v >= TRIGGER_KMH ? DV : ACCEL;
     g.fillRect(1, y, X(v) - 1, bh);
@@ -155,16 +161,20 @@ export class Hud {
     set($('ph-e2'), `½(v₀² − v²), a ${num(Math.max(0, dE) / 9.80665, 1)} m drop; ${num((Math.max(0, dE) * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed)`);
     set($('ph-s'), num(at(P.s, ms), 2));
     set($('ph-s2'), `∫v dt from ${num(P.v0, 1)} km/h`);
+    set($('ph-dvcap'), P.trigger != null && ms >= P.trigger
+      ? `Delta-V from the sealed record, km/h. Part 563 trigger at ${P.trigger} ms (shaded: its 150 ms window)`
+      : 'Delta-V from the sealed record, km/h');
     const occ = P.occ[Math.min(250, Math.round(ms))];
     set($('ph-o'), P.belted ? 'Belted' : 'Unbelted');
-    const oiv = P.oiv && ms >= P.oiv.ms ? `; free, it would hit the interior at ${num(P.oiv.ms_s, 1)} m/s` : '';
-    set($('ph-o2'), `${num(occ * 100, 0)} cm forward (model)${oiv}`);
+    const oiv = P.oiv && ms >= P.oiv.ms ? `. If unbelted (flail-space model): hits the interior at ${num(P.oiv.ms_s, 1)} m/s` : '';
+    set($('ph-o2'), `${P.belted ? 'Moves' : 'Flies'} ${num(Math.max(0, occ) * 100, 0)} cm forward in the car (model)${oiv}`);
     this.drawDv(P, ms);
   }
 
   drawDv(P, ms) {
     const sz = sizeCanvas(this.dv); if (!sz) return;
     const { g, w, h: H } = sz;
+    const { INK, INK2, RULE, DV, WIN, DOT, CHIP } = pal();
     g.clearRect(0, 0, w, H);
     const L = 30, R = w - 8, T = 6, B = H - 18;
     const lo = -Math.max(30, Math.ceil((Math.abs(P.maxDv) + 4) / 10) * 10);
@@ -175,23 +185,44 @@ export class Hud {
     for (const t of [0, 50, 100, 150, 200, 250]) g.fillText(t === 250 ? '250 ms' : String(t), Math.min(X(t), R - 16), H - 3);
     g.strokeStyle = RULE; g.lineWidth = 1;
     g.beginPath(); g.moveTo(L, Y(0)); g.lineTo(R, Y(0)); g.moveTo(L, T); g.lineTo(L, B); g.stroke();
+    // labels are placed in order and never overlap: each claims a box, the next one moves off it
+    const boxes = [];
+    const hits = (b) => boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+    const place = (text, font, color, cands, chip = false) => {
+      g.font = font;
+      const tw = g.measureText(text).width;
+      for (const [x, y, al] of cands) {
+        const x0 = al === 'left' ? x : al === 'right' ? x - tw : x - tw / 2;
+        const b = { x0: x0 - 3, x1: x0 + tw + 3, y0: y - 11, y1: y + 3 };
+        if (b.x0 < L - 2 || b.x1 > w || b.y0 < 0 || b.y1 > B + 1 || hits(b)) continue;
+        boxes.push(b);
+        if (chip) { g.fillStyle = CHIP; g.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
+        g.fillStyle = color; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+        g.fillText(text, x0, y);
+        return true;
+      }
+      return false;
+    };
+    // the curve claims its own space first (sampled every 10 ms)
+    for (let t = 0; t <= ms; t += 10) { const x = X(t), y = Y(at(P.dv, t)); boxes.push({ x0: x - 2, x1: x + 2, y0: y - 3, y1: y + 3 }); }
     // thresholds
-    g.setLineDash([4, 4]); g.strokeStyle = INK2;
+    g.setLineDash([4, 4]); g.strokeStyle = INK2; g.lineWidth = 1;
+    const th = [];
     for (const [v, lab] of [[-TRIGGER_KMH, 'trigger 8'], [-LOCK_KMH, 'lock 25']]) {
       if (v < lo) continue;
       g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(R, Y(v)); g.stroke();
-      g.textAlign = 'right'; g.fillStyle = INK2; g.font = `500 11px ${FONT_UI}`;
-      g.fillText(lab, R, Y(v) - 3);
+      th.push([v, lab]);
     }
     g.setLineDash([]);
-    // the 150 ms window that fired the trigger, and end of event
+    // the 150 ms window that fired the trigger
+    let trig = null;
     if (P.trigger != null && ms >= P.trigger) {
-      g.fillStyle = 'rgba(242,194,0,.22)';
+      g.fillStyle = WIN;
       g.fillRect(X(Math.max(0, P.trigger - 150)), T, X(P.trigger) - X(Math.max(0, P.trigger - 150)), B - T);
       g.strokeStyle = INK; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(X(P.trigger), T); g.lineTo(X(P.trigger), B); g.stroke();
-      g.fillStyle = INK; g.font = `600 11px ${FONT_UI}`; g.textAlign = 'left';
-      g.fillText(`Part 563 trigger, ${P.trigger} ms`, X(P.trigger) + 4, B - 4);
+      boxes.push({ x0: X(P.trigger) - 1, x1: X(P.trigger) + 1, y0: T, y1: B });
+      trig = P.trigger;
     }
     // the trace up to the cursor
     g.strokeStyle = DV; g.lineWidth = 2.5; g.lineJoin = 'round'; g.lineCap = 'round';
@@ -199,15 +230,19 @@ export class Hud {
     for (let t = 0; t <= ms; t += 2) { const x = X(t), y = Y(at(P.dv, t)); t ? g.lineTo(x, y) : g.moveTo(x, y); }
     g.stroke();
     const v = at(P.dv, ms);
-    g.fillStyle = '#fff'; g.beginPath(); g.arc(X(ms), Y(v), 5, 0, 7); g.fill();
+    g.fillStyle = DOT; g.beginPath(); g.arc(X(ms), Y(v), 5, 0, 7); g.fill();
     g.fillStyle = DV; g.beginPath(); g.arc(X(ms), Y(v), 3.5, 0, 7); g.fill();
-    if (P.maxDvMs != null && ms >= P.maxDvMs) {
-      g.fillStyle = INK; g.font = `700 14px ${FONT_NUM}`; g.textAlign = 'left';
-      g.fillText(`max ${num(P.maxDv, 1)} km/h at ${P.maxDvMs} ms`, X(P.maxDvMs) + 6, Y(P.maxDv) + 14);
-    }
+    boxes.push({ x0: X(ms) - 6, x1: X(ms) + 6, y0: Y(v) - 6, y1: Y(v) + 6 });
     if (P.deploy != null && ms >= P.deploy) {
-      g.fillStyle = TARGET; g.strokeStyle = INK; g.lineWidth = 1.2;
+      g.fillStyle = TARGET; g.strokeStyle = '#24272C'; g.lineWidth = 1.2;
       g.beginPath(); g.arc(X(P.deploy), Y(at(P.dv, P.deploy)), 4, 0, 7); g.fill(); g.stroke();
     }
+    // labels, most important first: the maximum, then the trigger time, then the threshold names
+    if (P.maxDvMs != null && ms >= P.maxDvMs) {
+      const xm = X(P.maxDvMs), ym = Y(P.maxDv), f = `700 14px ${FONT_NUM}`, t = `max ${num(P.maxDv, 1)} km/h at ${P.maxDvMs} ms`;
+      place(t, f, INK, [[R, ym + 16, 'right'], [xm + 6, ym + 16, 'left'], [xm - 6, ym + 16, 'right'], [R, ym - 8, 'right'], [xm + 6, ym - 8, 'left'], [xm - 6, ym - 8, 'right']], true);
+    }
+    if (trig != null) place(`${trig} ms`, `600 11px ${FONT_UI}`, INK, [[X(trig) + 4, B - 4, 'left'], [X(trig) - 4, B - 4, 'right'], [X(trig) + 4, T + 11, 'left']], true);
+    for (const [vv, lab] of th) place(lab, `500 11px ${FONT_UI}`, INK2, [[R, Y(vv) - 3, 'right'], [R, Y(vv) + 12, 'right'], [L + 4, Y(vv) + 12, 'left']]);
   }
 }

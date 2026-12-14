@@ -51,6 +51,9 @@ const st = stopping(72, 0);
 assert.equal(st.measured, false);
 near(st.d, 400 / (2 * 0.8 * G), 1e-9, 'v²/2a at the assumed 0.8 g');
 assert.equal(stopping(72, -0.5).measured, true);
+assert.equal(stopping(72, -0.5, true).measured, true);
+assert.equal(stopping(72, -0.11, false).measured, false);   // a pothole jolt or engine braking is not the brakes
+assert.equal(stopping(72, -0.11, false).aG, 0.8);
 near(dv150([0, -1, -1, -1]), -3 * G * 0.05 * 3.6, 1e-9, 'three 50 ms frames');
 assert.equal(yawRate(0.5, 1), 0);
 near(yawRate(0.5, 36), 0.5 * G / 10, 1e-9, 'ψ′ = ay·g/v');

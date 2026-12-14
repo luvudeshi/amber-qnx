@@ -148,9 +148,13 @@ export function occupant(dv, belted) {
 /** Kinetic energy per kilogram, J/kg: ½v². */
 export const energyPerKg = (vKmh) => 0.5 * kms(vKmh) ** 2;
 
-/** Distance to stop, m: v²/(2a). a is the measured deceleration when braking harder than 0.1 g, else 0.8 g (assumed). */
-export function stopping(vKmh, axG) {
-  const measured = axG < -0.1;
+/**
+ * Distance to stop, m: v²/(2a). a is the measured deceleration while the brake is on
+ * (and it decelerates by more than 0.1 g), else 0.8 g (assumed). brake defaults to
+ * "on when it decelerates", for callers without the flag.
+ */
+export function stopping(vKmh, axG, brake = axG < -0.1) {
+  const measured = !!brake && axG < -0.1;
   const aG = measured ? -axG : BRAKE_ASSUMED_G;
   return { d: kms(vKmh) ** 2 / (2 * aG * G), aG, measured };
 }

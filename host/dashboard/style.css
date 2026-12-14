@@ -129,18 +129,64 @@ h3 { font-size: 24px; }
 .hall.nosignal .lamps { visibility: hidden; }
 
 /* ---------------- the 3D hall (js/hall3d): the picture is WebGL, the 2D canvas carries the vectors ---------------- */
-.hall.three { height: clamp(460px, 66vh, 740px); background: #C9CBC6; }
+.hall.three { height: clamp(480px, 68vh, 760px); background: #07080A; }
 .hall canvas.gl { opacity: 0; transition: opacity .7s ease; }
 .hall canvas.gl.on { opacity: 1; }
-/* over a photograph every label sits on a plaster card; the slow-motion clock moves left, the instrument column is on the right */
-.hall.three .test-id, .hall.three .rec-track, .hall.three .slowmo { background: rgba(236, 237, 233, .93); padding: 8px 12px; }
-.hall.three .test-id { margin-left: -12px; }
-.hall.three .rec-track { margin-right: -12px; }
+/* loading: a designed holding frame instead of the 2D hall popping to 3D */
+.hall.loading3d #hall { visibility: hidden; }
+.hall.loading3d .hall-ui { visibility: hidden; }
+.hall.loading3d { background: radial-gradient(120% 90% at 50% 70%, #1A1C20 0%, #07080A 70%); }
+.hall-load { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; color: #C9CCD1; font: 600 15px var(--f-ui); letter-spacing: .02em; pointer-events: none; transition: opacity .6s ease; }
+.hall-load[hidden] { display: none; }
+.hall-load .bar { width: min(260px, 50vw); height: 3px; background: rgba(255,255,255,.12); overflow: hidden; }
+.hall-load .bar i { display: block; height: 100%; width: 0; background: var(--target); transition: width .3s ease; }
+.hall-load .target { width: 40px; height: 40px; }
 .hall.three .scn-clock:empty { display: none; }
-.hall.three .slowmo { left: calc(var(--gutter) - 12px); right: auto; top: 84px; text-align: left; padding: 10px 14px 10px 12px; }
-.hall.three .slowmo-clock { font-size: clamp(52px, 5.6vw, 88px); }
 .hall.three.camera .dyn { display: none; }
-.hall.three .speed { font-size: clamp(72px, 8vw, 118px); }
+.hall.three.camera .scn-clock { display: none; }
+.hall.three .hall-readout { grid-row: 3; align-self: end; }
+.hall.three .slowmo { position: static; text-align: left; margin-top: 0; }
+@media (min-width: 761px) {
+  /* over the picture every label sits on dark glass; small, in the corners, the car in the clear middle */
+  .hall.three {
+    --glass: rgba(11, 12, 15, .7); --glass-edge: rgba(255, 255, 255, .09);
+    --g-ink: #EEEFEB; --g-ink-2: #A3A8AF; --g-rule: rgba(255, 255, 255, .16);
+  }
+  .hall.three .test-id, .hall.three .rec-track, .hall.three .hall-readout, .hall.three .phys, .hall.three .hall-note, .hall.three .slowmo {
+    background: var(--glass); color: var(--g-ink); border: 1px solid var(--glass-edge);
+  }
+  .hall.three .hall-top { align-items: flex-start; }
+  .hall.three .test-id { padding: 8px 14px 9px; margin-left: -6px; display: grid; gap: 6px; }
+  .hall.three .scn-name { font-size: 21px; }
+  .hall.three .scn-clock, .hall.three .slowmo-sub { color: var(--g-ink-2); font-size: 13px; margin: 0; min-height: 0; }
+  .hall.three .rec-track { padding: 8px 14px; margin-right: -6px; font-size: 14px; }
+  .hall.three .rec-track li { color: var(--g-ink-2); }
+  .hall.three .rec-track li.cur { color: var(--g-ink); }
+  .hall.three .rec-track li + li::before { background: var(--g-rule); }
+  .hall.three .rec-track li span::before { border-color: var(--g-ink-2); }
+  .hall.three .rec-track li.done span::before { background: var(--g-ink-2); }
+  .hall.three .rec-track li.cur span::before { border-color: var(--g-ink); }
+  .hall.three .hall-note { color: var(--g-ink); font-size: 14px; max-width: 34ch; margin-top: 12px; padding: 10px 14px; }
+  .hall.three .hall-note b { font-size: 20px; }
+  /* the slow-motion clock lives inside the title card's column, right under it */
+  .hall.three .slowmo { padding: 0; border: 0; background: none; }
+  .hall.three .slowmo-clock { font-size: clamp(44px, 4.2vw, 68px); color: var(--g-ink); }
+  .hall.three .hall-readout { background: var(--glass); padding: 10px 16px 10px; margin-left: -6px; gap: 20px; }
+  .hall.three .speed { font-size: clamp(56px, 5.4vw, 88px); color: var(--g-ink); }
+  .hall.three .speed .unit { font-size: 18px; }
+  .hall.three .dyn { font-size: 13px; color: var(--g-ink-2); }
+  .hall.three .dyn .num { font-size: 19px; color: var(--g-ink); min-width: 3.2em; }
+  .hall.three .lamps { gap: 12px; margin-top: 4px; }
+  .hall.three .lamps li { color: var(--g-ink-2); }
+  .hall.three .lamps li.on { color: var(--g-ink); }
+  .hall.three.nosignal .speed, .hall.three.nosignal .dyn { color: var(--g-ink-2); }
+  .hall.three .phys { color: var(--g-ink); width: min(318px, 27vw); padding: 10px 12px 8px; font-size: 12px; }
+  .hall.three .ph-cap, .hall.three .ph-row dt, .hall.three .ph-sub, .hall.three .ph-note, .hall.three .ph-legend { color: var(--g-ink-2); }
+  .hall.three .ph-legend { border-top-color: var(--g-rule); }
+  .hall.three .ph-row b { font-size: 20px; }
+  .hall.three .ph-key.k-speed { --c: #7FA3FF; } .hall.three .ph-key.k-accel { --c: #EE7DB8; } .hall.three .ph-key.k-dv { --c: #F2A33A; }
+}
+.ph-key.k-speed { --c: var(--s-speed); } .ph-key.k-accel { --c: var(--s-accel); } .ph-key.k-dv { --c: var(--s-dv); }
 .phys {
   position: absolute; right: var(--gutter); bottom: 22px; width: min(360px, 36vw);
   padding: 12px 14px 10px; background: rgba(236, 237, 233, .93);
@@ -149,8 +195,7 @@ h3 { font-size: 24px; }
 .phys [hidden] { display: none !important; }
 .hall .phys canvas { position: static; inset: auto; width: 100%; height: 20px; }
 .hall .phys canvas.ph-gg { width: 104px; height: 104px; }
-.hall .phys canvas.ph-dv { height: 118px; }
-.hall.three .hall-readout { grid-row: 3; align-self: end; background: rgba(236, 237, 233, .93); padding: 14px 18px 12px; margin-left: calc(-1 * min(18px, var(--gutter))); }
+.hall .phys canvas.ph-dv { height: 112px; }
 .ph-live { display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: start; }
 .ph-cap { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 .ph-list { margin: 0; display: grid; gap: 8px; }
@@ -169,7 +214,8 @@ h3 { font-size: 24px; }
 .ph-note { color: var(--ink-2); font-size: 12px; line-height: 1.3; margin-top: 4px; }
 .phys.waiting .ph-legend { border-top: 0; margin-top: 0; padding-top: 0; }
 .foot .credit { color: var(--ink-2); font-size: 13px; margin-top: 6px; }
-.fps3d { position: absolute; left: 8px; bottom: 4px; font: 600 12px var(--f-num); color: var(--ink-2); }
+.fps3d { position: absolute; left: 8px; bottom: 4px; font: 600 12px var(--f-num); color: #8E939A; }
+.foot .credit a { color: inherit; }
 
 /* ---------------- the amber shelf (right under the hall) ---------------- */
 .shelf-wrap, .bench, .inv-wrap, .powercut, .tamper { max-width: var(--maxw); margin: 0 auto; padding: 0 var(--gutter); }

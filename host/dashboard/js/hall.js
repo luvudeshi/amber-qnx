@@ -464,7 +464,7 @@ export class Hall {
     const text = v.toFixed(1);
     const g = this.c.getContext('2d');
     g.save();
-    g.fillStyle = '#24272C';
+    g.fillStyle = this.burnInk || '#24272C';     // the 3D hall's picture is dark
     g.textBaseline = 'alphabetic';
     g.textAlign = 'left';
     if (this.Lay.mobile) {                    // the readout sits below the canvas on phones

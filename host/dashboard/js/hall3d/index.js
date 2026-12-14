@@ -13,11 +13,13 @@ import { Stage } from './stage.js';
 import { CarRig, CAR } from './car.js';
 import { Dummy, makeBelt, Airbag } from './dummy.js';
 import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks } from './props.js';
-import { Hud } from './hud.js';
+import { Hud, dark } from './hud.js';
 import { crashPhysics, at, stopping, dv150, yawRate, G } from './physics.js';
 
 const SLOW = 20;                          // the high-speed camera: 250 ms take 5 s
-const SPEED = '#2F5BD3', ACCEL = '#A23B72', INK = '#24272C', DVC = '#B8650F';
+/* overlay colours: lifted for the dark picture on desktop; the page's own on phones */
+const PAL_DARK = { SPEED: '#86A8FF', ACCEL: '#F27FBC', INK: '#F1F1EC', DVC: '#F2A33A', CHIP: 'rgba(12,13,16,.74)', HALO: 'rgba(0,0,0,.55)' };
+const PAL_LIGHT = { SPEED: '#2F5BD3', ACCEL: '#A23B72', INK: '#24272C', DVC: '#B8650F', CHIP: 'rgba(236,237,233,.9)', HALO: 'rgba(255,255,255,.85)' };
 const V_SCALE = 1 / 20;                   // arrow metres per km/h
 const A_SCALE = 2;                        // arrow metres per g (live)
 const A_SCALE_CRASH = 0.12;               // arrow metres per g (crash)
@@ -53,8 +55,9 @@ export class Hall3D extends Hall {
     this.pitch = 0; this.roll = 0; this.heave = 0; this.axS = 0; this.ayS = 0;
     this.axHist = [];
     this.camState = null; this.orbitA = 0.6; this.shotT = 0;
-    this.fps = { n: 0, t0: performance.now(), value: 0, low: 0, high: 0, drops: 0 };
+    this.fps = { dts: [], t0: performance.now(), prev: 0, value: 0, low: 0, high: 0, grace: Infinity, block: [0, 0, 0, 0], backoff: [15e3, 15e3, 15e3, 15e3] };
     this.after = null;                    // the crashed scene, kept until the next test
+    this.burnInk = '#F1F1EC';
     try {
       this.stage = new Stage(this.gl);
     } catch (e) {
@@ -62,15 +65,30 @@ export class Hall3D extends Hall {
       this.fail();
       return;
     }
+    // a holding frame while the assets load and the shaders compile (no 2D-to-3D pop)
+    this.el.classList.add('three', 'loading3d');
+    this.loadEl = document.createElement('div');
+    this.loadEl.className = 'hall-load';
+    this.loadEl.innerHTML = '<svg class="target" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#F2C200"/><path d="M16 1a15 15 0 0 1 15 15H16zM16 31A15 15 0 0 1 1 16h15z" fill="#24272C"/></svg><span>Setting up the test hall</span><span class="bar"><i></i></span>';
+    canvas.after(this.loadEl);
+    THREE.DefaultLoadingManager.onProgress = (_u, done, total) => this.loadProgress(0.85 * done / Math.max(1, total));
+    // the slow-motion clock reads as part of the title card
+    this.slowmoHome = $('slowmo').parentElement;
+    this.el.querySelector('.test-id')?.append($('slowmo'));
     this.gl.addEventListener('webglcontextlost', (e) => { e.preventDefault(); console.warn('3D hall: WebGL context lost, back to the 2D hall.'); this.fail(); });
     this.ready = this.init().catch((e) => { console.warn('3D hall: could not load, keeping the 2D hall.', e); this.fail(); });
   }
 
+  loadProgress(p) { const i = this.loadEl?.querySelector('.bar i'); if (i) i.style.width = `${Math.round(clamp(p, 0, 1) * 100)}%`; }
+
   fail() {
     this.mode3d = false;
+    this.el.classList.remove('loading3d', 'three');
+    this.loadEl?.remove();
+    if (this.slowmoHome && $('slowmo').parentElement !== this.slowmoHome) this.slowmoHome.insertBefore($('slowmo'), this.slowmoHome.querySelector('.hall-readout'));
+    this.burnInk = null;
     this.gl?.remove();
-    this.hud?.el.remove(); this.hud?.credit.remove();
-    this.el.classList.remove('three');
+    this.hud?.el.remove();
     this.dirty = true;
   }
 
@@ -90,8 +108,14 @@ export class Hall3D extends Hall {
     this.other = new CarRig(other, { paint: { color: '#E9E7E1', metalness: 0.35, roughness: 0.3, trim: '#3b3e42' }, name: 'struck car' });
     S.add(this.car.root, this.other.root);
     this.other.root.visible = false;
-    this.car.root.add(contactBlob(2.6, 5.0, 0.75));
-    this.other.root.add(contactBlob(2.6, 5.0, 0.75));
+    // contact shadows, whatever the quality level: a soft one under the body and a dark one under each tyre
+    for (const rig of [this.car, this.other]) {
+      rig.root.add(contactBlob(2.7, 5.2, 0.8));
+      for (const [x, z] of [[0.98, 1.49], [-0.98, 1.49], [0.98, -1.31], [-0.98, -1.31]]) {
+        const b = contactBlob(0.5, 0.85, 1.0); b.position.x = x; b.position.z = z; rig.root.add(b);
+        const c = contactBlob(0.3, 0.42, 1.0); c.position.x = x; c.position.z = z; c.position.y = 0.007; rig.root.add(c);
+      }
+    }
     // driver, belt, airbag (in the car's body frame so they pitch with it)
     const hip = new THREE.Vector3(0, 0.25, 0.3).sub(CAR.cg);
     this.dummy = new Dummy({ hip });
@@ -127,30 +151,68 @@ export class Hall3D extends Hall {
     this.barrier.root.visible = this.other.root.visible = this.pothole.visible = true;
     this.bag.set(1); this.shards.spawn(1, 10, { w: 1.6, y0: 0.2, y1: 0.8 }); this.shards.update(0.05);
     st.impactZone.visible = true;
+    this.loadProgress(0.9);
     this.layout();
     this.car.sync(); this.other.sync();
     try { await st.renderer.compileAsync(S, st.camera); } catch { /* older drivers: compile on first use */ }
     st.render();
+    st.render();
     this.barrier.root.visible = this.other.root.visible = this.pothole.visible = false;
     this.bag.set(0); this.shards.clear();
     st.impactZone.visible = false;
-    st.setQuality(3);
+    st.setQuality(st.qFloor >= 1 ? 2 : 1);   // start in the middle, then let the frame rate decide
     this.mode3d = true;
-    this.el.classList.add('three');
-    requestAnimationFrame(() => this.gl.classList.add('on'));
+    this.grace(4500);
+    this.loadProgress(1);
+    requestAnimationFrame(() => {
+      this.gl.classList.add('on');
+      this.el.classList.remove('loading3d');
+      this.loadEl.style.opacity = '0';
+      setTimeout(() => this.loadEl?.remove(), 700);
+    });
     if (DEBUG) window.__amber3d = this;
   }
 
   /* ---------------- inputs from main.js (the 2D hall's, plus resets) ---------------- */
   scenario(name, known) {
     super.scenario(name, known);
-    this.after = null;
+    this.after = null; this.pendingAfter = null; this.pendingRetry = null;
     this.marks?.clear();
     this.shards?.clear();
     this.potholeHit = 0; this.bump = null;
     this.camCut = true;
   }
+  /**
+   * The page opened on a car that has already crashed: show the wreck at rest against the
+   * obstacle instead of a clean car. getRec() returns the newest sealed record (or null while
+   * the records load); with it the pose and the instruments come from the record, without it
+   * the crush is a fixed illustration and no number is shown.
+   */
+  aftermath(scn, getRec) {
+    const plan = PLAN[scn];
+    if (!plan || plan.kind === 'pothole' || this.seq) return;
+    this.pendingAfter = { kind: plan.kind, getRec, t: performance.now() };
+  }
+
+  buildAftermath() {
+    const pa = this.pendingAfter;
+    const rec = pa.getRec?.() || null;
+    const P = rec && !rec.preOnly && rec.dv_kmh?.length > 1 ? crashPhysics(rec) : null;
+    const psi = pa.kind === 'barrier' ? this.swerve.psi : 0;
+    const d = new THREE.Vector3(Math.sin(psi), 0, Math.cos(psi)), n = new THREE.Vector3(Math.cos(psi), 0, -Math.sin(psi));
+    const travel = P?.v ? at(P.s, Math.min(250, P.end)) : 0;
+    const car0 = new THREE.Vector3(pa.kind === 'barrier' ? this.swerve.x : 0, 0, 0).addScaledVector(d, -travel);
+    this.psi = psi; this.xLat = car0.x;
+    this.after = { O: car0.clone().addScaledVector(d, CAR.front), d, n, car0, psi, kind: pa.kind, P, belt: true, fixedF: P ? 0 : 0.75, rec, reloaded: true };
+    // with no record yet, keep asking for a while (the records may still be loading)
+    if (!P && performance.now() - pa.t < 15000) { pa.retryAt = performance.now() + 500; this.pendingRetry = pa; }
+    this.pendingAfter = null;
+    this.camCut = true;
+    if (P?.v) { this.hud?.setMode('crash'); this.hud?.updateCrash(P, P.end); }
+  }
+
   crash() {
+    this.pendingAfter = null; this.pendingRetry = null;
     const had = !!this.seq;
     super.crash();
     if (had || !this.seq || !this.mode3d) return;
@@ -179,19 +241,39 @@ export class Hall3D extends Hall {
     this.measure(now);
   }
 
+  /** Hold off judging the frame rate for a while (after load, a camera cut, a quality change: shaders compile, textures upload). */
+  grace(ms) { this.fps.grace = Math.max(this.fps.grace === Infinity ? 0 : this.fps.grace, performance.now() + ms); this.fps.dts.length = 0; }
+
+  /**
+   * Adaptive quality. Per one-second window, the frame rate from the trimmed mean frame
+   * time (the slowest 10 % of frames dropped, so one hitch doesn't count). Two slow windows
+   * step down; four fast ones step back up, unless that level failed recently (it then
+   * waits 15 s, doubling each time it fails again, up to 2 min). Never below the stage's floor.
+   */
   measure(now) {
     const f = this.fps;
-    // the amber and the drop are 2D canvas work, not the GPU: don't let them lower the 3D quality
-    if (this.seq && !['impact', 'wait'].includes(this.seq.phase)) { f.n = 0; f.t0 = now; return; }
-    f.n++;
-    if (now - f.t0 < 1000) return;
-    f.value = (f.n * 1000) / (now - f.t0);
-    f.n = 0; f.t0 = now;
-    const q = this.stage.quality;
-    if (f.value < 50) { f.low++; f.high = 0; } else if (f.value > 58) { f.high++; f.low = 0; } else { f.low = 0; f.high = 0; }
-    if (f.low >= 2 && q > 0) { this.stage.setQuality(q - 1); f.low = 0; f.drops++; }
-    else if (f.high >= 10 && q < 3 && f.drops < 3) { this.stage.setQuality(q + 1); f.high = 0; }
-    if (DEBUG) { let d = $('fps3d'); if (!d) { d = document.createElement('p'); d.id = 'fps3d'; d.className = 'fps3d'; this.el.append(d); } d.textContent = `${f.value.toFixed(0)} fps, quality ${this.stage.quality}`; }
+    const dt = f.prev ? now - f.prev : 0;
+    f.prev = now;
+    // the amber and the drop are 2D canvas work, not the GPU: don't let them move the 3D quality
+    if ((this.seq && !['impact', 'wait'].includes(this.seq.phase)) || now < f.grace) { f.dts.length = 0; f.t0 = now; return; }
+    if (dt > 0 && dt < 250) f.dts.push(dt);
+    if (now - f.t0 < 1000 || f.dts.length < 10) return;
+    const d = f.dts.slice().sort((x, y) => x - y);
+    const keep = d.slice(0, Math.max(1, Math.floor(d.length * 0.9)));
+    f.value = 1000 / (keep.reduce((x, y) => x + y, 0) / keep.length);
+    f.dts.length = 0; f.t0 = now;
+    const st = this.stage, q = st.quality;
+    if (f.value < 49) { f.low++; f.high = 0; } else if (f.value > 57) { f.high++; f.low = 0; } else { f.low = 0; f.high = 0; }
+    if (f.low >= 2 && q > st.qFloor) {
+      f.block[q] = now + f.backoff[q];
+      f.backoff[q] = Math.min(120e3, f.backoff[q] * 2);
+      if (st.setQuality(q - 1)) this.grace(2500);
+      f.low = 0;
+    } else if (f.high >= 4 && q < 3 && now >= f.block[q + 1]) {
+      if (st.setQuality(q + 1)) this.grace(2500);
+      f.high = 0;
+    }
+    if (DEBUG) { let el = $('fps3d'); if (!el) { el = document.createElement('p'); el.id = 'fps3d'; el.className = 'fps3d'; this.el.append(el); } el.textContent = `${f.value.toFixed(0)} fps, quality ${st.quality}`; }
   }
 
   layout() {
@@ -223,6 +305,8 @@ export class Hall3D extends Hall {
     const car = this.car;
     // smoothed accelerations for the body and the arrows
     if (m && !s) { this.axS = damp(this.axS, m.ax, 8, dt); this.ayS = damp(this.ayS, m.ay, 8, dt); }
+    if (!s && this.pendingAfter) this.buildAftermath();
+    if (!s && this.pendingRetry && performance.now() >= this.pendingRetry.retryAt && this.after?.reloaded && !this.after.P) { this.pendingAfter = this.pendingRetry; this.pendingRetry = null; this.buildAftermath(); }
     const crashFrame = s || this.after;
     let carPos, carPsi, crushF = 0, crushR = 0, barrierCrush = 0, obstacle = null;
     if (!crashFrame) {
@@ -259,7 +343,7 @@ export class Hall3D extends Hall {
         travel = at(P.s, ms);
         const cmax = P.crushMono[P.n - 1] || 1;
         f = clamp(at(P.crushMono, ms) / cmax, 0, 1);
-      }
+      } else if (sq.fixedF) f = sq.fixedF;
       const kind = sq.kind;
       if (kind === 'car') { crushF = 0.34 * f; crushR = 0; }
       else { crushF = 0.52 * f; barrierCrush = f; }
@@ -327,13 +411,13 @@ export class Hall3D extends Hall {
         st.impactZone.position.copy(obstacle.pos);
         st.impactZone.rotation.y = obstacle.psi;
         const near = clamp(1 - (obstacle.gap ?? 0) / 40, 0, 1);
-        st.izSpot.intensity = 22 * near;
+        st.izSpot.intensity = 55 * near;
       }
     }
     this.obstacle = obstacle;
     this.marks.update(crashFrame ? this.sRoad : this.sRoad);
     st.setDistance(this.sRoad);
-    st.focusShadow(carPos.clone().add(new THREE.Vector3(0, 0, 1.2)));
+    st.focusShadow(carPos.clone(), carPsi);
     st.floorRefl.uBlurX.value = rm || crashFrame ? 0 : clamp(this.v / 3.6 / 60 / st.floorTile * 1.4, 0, 0.05);
   }
 
@@ -436,6 +520,7 @@ export class Hall3D extends Hall {
       k = 3.5;
       void plan;
     }
+    if (cut && this.camState) this.grace(1200);
     if (!this.camState || cut || rm) {
       this.camState = { pos: pos.clone(), tgt: tgt.clone(), fov };
     } else {
@@ -532,7 +617,6 @@ export class Hall3D extends Hall {
     $('slowmo').hidden = true;
     this.el.classList.remove('camera');
     this.el.classList.add('resin');
-    this.hud?.setMode('live');
     this.onFreeze?.(s.rec, s.thumb);
   }
 
@@ -589,9 +673,11 @@ export class Hall3D extends Hall {
   overlay(now) {
     const { g, w: W, h: H } = fitCanvas(this.c, 1.5);
     g.clearRect(0, 0, W, H);
+    const C = this.C = dark() ? PAL_DARK : PAL_LIGHT;
+    const { SPEED, ACCEL, INK, DVC } = C;
     const s = this.seq;
     if (!this.signal && !s) {                 // no telemetry: nothing pretends to be live
-      g.fillStyle = 'rgba(228,229,225,.55)';
+      g.fillStyle = 'rgba(8,9,11,.6)';
       g.fillRect(0, 0, W, H);
       return;
     }
@@ -620,13 +706,13 @@ export class Hall3D extends Hall {
       const ob = this.obstacle;
       const crashTest = ob && ob.kind !== 'pothole';
       if ((crashTest || this.scn === 'hard-brake') && this.v > 3 && !this.contact) {
-        const st = stopping(this.v, m.ax);
+        const st = stopping(this.v, m.ax, !!m.brake);
         const front = car.localToWorld(new THREE.Vector3(0, 0, CAR.front));
         const c = front.clone().addScaledVector(d, st.d);
         const l = P(c.clone().addScaledVector(n, 2.7)), r = P(c.clone().addScaledVector(n, -2.7));
         if (l.ok && r.ok && st.d < 140) {
           g.save();
-          g.setLineDash([10, 7]); g.lineWidth = 2.5; g.strokeStyle = 'rgba(255,255,255,.8)';
+          g.setLineDash([10, 7]); g.lineWidth = 2.5; g.strokeStyle = C.HALO;
           g.beginPath(); g.moveTo(l.x, l.y); g.lineTo(r.x, r.y); g.stroke();
           g.lineWidth = 1.6; g.strokeStyle = INK;
           g.beginPath(); g.moveTo(l.x, l.y); g.lineTo(r.x, r.y); g.stroke();
@@ -677,6 +763,7 @@ export class Hall3D extends Hall {
     if (!p.ok) return;
     const r = 7;
     g.save();
+    const INK = '#24272C';
     g.fillStyle = '#F2C200'; g.beginPath(); g.arc(p.x, p.y, r, 0, 7); g.fill();
     g.fillStyle = INK;
     g.beginPath(); g.moveTo(p.x, p.y); g.arc(p.x, p.y, r, -Math.PI / 2, 0); g.closePath(); g.fill();
@@ -693,7 +780,7 @@ export class Hall3D extends Hall {
     const bx = b.x - ux * hl, by = b.y - uy * hl;
     g.save();
     g.lineCap = 'round'; g.lineJoin = 'round';
-    for (const [col, w] of [['rgba(255,255,255,.85)', 6], [color, 3]]) {
+    for (const [col, w] of [[this.C.HALO, 6], [color, 3]]) {
       g.strokeStyle = col; g.lineWidth = w;
       g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(bx, by); g.stroke();
       g.fillStyle = col;
@@ -707,7 +794,9 @@ export class Hall3D extends Hall {
     }
   }
 
-  label(g, x, y, text, align = 'left', color = INK) {
+  label(g, x, y, text, align = 'left', color = null) {
+    const C = this.C || PAL_LIGHT;
+    color = color || C.INK;
     g.save();
     g.font = `700 17px ${FONT_NUM}`;
     g.textAlign = align; g.textBaseline = 'alphabetic';
@@ -724,9 +813,9 @@ export class Hall3D extends Hall {
         y = r.y0 - 10;
       }
     }
-    g.fillStyle = 'rgba(236,237,233,.9)';
+    g.fillStyle = C.CHIP;
     g.fillRect(x0, y - 15, w + 10, 21);
-    g.fillStyle = color === INK ? INK : color;
+    g.fillStyle = color;
     g.fillText(text, x, y);
     g.restore();
     void FONT_UI;
@@ -738,12 +827,16 @@ export class Hall3D extends Hall {
     if (!this.mode3d || !this.hud) return;
     this.axHist.push(m.ax);
     if (this.axHist.length > 3) this.axHist.shift();
-    if (!this.seq) { this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now()); }
+    if (this.seq) return;
+    const P = this.after?.P;
+    if (P?.v) { this.hud.setMode('crash'); this.hud.updateCrash(P, P.end, true); return; }   // the record's physics stay up until the next test
+    this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now());
   }
 
   finish(s) {
     // keep the crashed scene until the next test
-    if (s && s.O) this.after = { O: s.O, d: s.d, n: s.n, car0: s.car0, psi: s.psi, kind: s.kind, P: s.P, belt: s.belt };
+    if (s && s.O) this.after = { O: s.O, d: s.d, n: s.n, car0: s.car0, psi: s.psi, kind: s.kind, P: s.P, belt: s.belt, rec: s.rec };
     super.finish(s);
+    if (this.after?.P?.v && this.hud) { this.hud.setMode('crash'); this.hud.updateCrash(this.after.P, this.after.P.end, true); }
   }
 }

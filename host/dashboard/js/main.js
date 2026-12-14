@@ -145,7 +145,11 @@ function onTel(m) {
     hall.contact = true;
     hall.crumple = m.scn === 'frontal' ? 0.9 : 0.5;
     hall.lurch = 1;
+    hall.aftermath?.(m.scn, latestCrash);       // the 3D hall: the wreck at rest, from the newest sealed record
   }
+  // the speed when the scripted event happens (the pothole is met at a lower speed than the run starts at)
+  const ev = EVENT_AT[m.scn];
+  if (ev && tau != null && tau >= ev[0] && st.vEvent == null) st.vEvent = m.v;
   // not a crash: the point of the test
   if (tau != null && !st.noted && r.events === st.events) {
     if (m.scn === 'hard-brake' && tau >= 7.8) {
@@ -153,7 +157,7 @@ function onTel(m) {
       note('Not a crash: no record', `Emergency stop from ${Math.round(st.maxV)} km/h. The recorder saw hard braking, not an impact, so it kept nothing.`, '', 9000);
     } else if (m.scn === 'pothole' && tau >= 6.5) {
       st.noted = true;
-      note('Not a crash: no record', `A pothole jolt at ${Math.round(st.maxV)} km/h. A short, sharp jolt isn’t a crash, so the recorder kept nothing.`, '', 9000);
+      note('Not a crash: no record', `A pothole jolt at ${Math.round(st.vEvent ?? m.v)} km/h. A short, sharp jolt isn’t a crash, so the recorder kept nothing.`, '', 9000);
     }
   }
 
@@ -171,6 +175,13 @@ function onTel(m) {
   H.v.push(m.v); H.ax.push(m.ax); H.brake.push(m.brake);
   if (H.v.length > HIST) { H.v.shift(); H.ax.shift(); H.brake.shift(); }
   liveDirty = true;
+}
+
+/** The newest sealed crash on the shelf (both phases merged), or null while the records load. */
+function latestCrash() {
+  const rs = shelf.records || [];
+  if (!rs.length) return null;
+  return crashFor(rs, Math.max(...rs.map((r) => r.seq)));
 }
 
 function newRun(m, fresh) {
