@@ -20,7 +20,7 @@ Owner column: put one name per line (Luv / Gatik / Tanush). `<WHO>` = not yet as
 ## B. Repository
 
 - [ ] Repo **public** (luvudeshi/amber-qnx is private right now). Owner: Luv
-- [ ] Licence file present and **detected in the GitHub About sidebar** (e.g. MIT/Apache-2.0; must be compatible with monocypher's licence). Owner: <WHO>
+- [ ] Licence (Apache-2.0, `LICENSE` present; Monocypher is BSD-2-Clause or CC0) **detected in the GitHub About sidebar** once public. Owner: <WHO>
 - [ ] README has build/run instructions naming **QNX 8.0**, the **target (x86_64 QEMU)** and the **toolchain (QNX SDP 8.0, qcc variant)**. Owner: <WHO>
 - [ ] README front door: one-paragraph pitch, hero GIF, architecture diagram, `host/demo.sh` quick start, link to video. Owner: <WHO>
 - [ ] README claims match what the code does (WS "README overclaims + safety case"). Owner: <WHO>
@@ -30,8 +30,10 @@ Owner column: put one name per line (Luv / Gatik / Tanush). `<WHO>` = not yet as
 
 ## C. Video
 
-- [ ] Length **under 3:00** (target 2:45, `ffprobe` ≤ 168 s). Owner: <WHO>
-- [ ] Shows Amber **running on the QNX 8.0 target** (QEMU window, `uname`, qnx6 mount). Owner: <WHO>
+- [ ] Length **under 3:00** (script target 2:45, never over 2:50; `ffprobe` ≤ 170 s). Owner: Luv
+- [ ] Recorded by Luv from `docs/demo-script.md` on the **hardened image** (see video.md for the notes). Owner: Luv
+- [ ] Shows Amber **running on the QNX 8.0 target** (QEMU window, `pidin`, boot check). Owner: Luv
+- [ ] End-card numbers copied from the README strip on the day (110 cuts, 0 corrupt, 11 of 11 tamper kinds, 94 of 94 phase-1 seals). Owner: Luv
 - [ ] Uploaded to **YouTube**, Public or Unlisted, link pasted on Devpost and in the README. Owner: <WHO>
 - [ ] Captions burned in and `.srt` uploaded. Owner: <WHO>
 - [ ] No copyrighted music without a licence (use YouTube Audio Library or none). Owner: <WHO>
@@ -46,7 +48,7 @@ Owner column: put one name per line (Luv / Gatik / Tanush). `<WHO>` = not yet as
 - [ ] Release assets / Devpost attachments contain no QNX image files. Owner: <WHO>
 
 ### 4.6(i): no published performance/benchmark results
-- [ ] Repo text: `git grep -nEi '[0-9]+(\.[0-9]+)? ?(ns|us|µs|ms|msec|s|sec|seconds|hz|ops/s|mb/s|kb/s|iops)\b|latency|jitter|throughput|benchmark|wcet'` reviewed line by line. Regulatory quotes ("20 s at 10 Hz", "150 ms" trigger window) are allowed **only** when clearly quoted from the law, never as our measurement. Owner: <WHO>
+- [ ] Repo text: `git grep -nEi '[0-9]+(\.[0-9]+)? ?(ns|us|µs|ms|msec|s|sec|seconds|hz|ops/s|mb/s|kb/s|iops)\b|latency|jitter|throughput|benchmark|wcet'` reviewed line by line. Regulatory quotes ("20 s at 10 Hz", "150 ms" trigger window) are allowed **only** when clearly quoted from the law, never as our measurement. Crash physics from the simulated event data (maximum delta-V −37.7 km/h at 110 ms after time zero) is allowed; commit, fsync, boot and reconstruction times are not. Owner: <WHO>
 - [ ] Code/logging: demo, dashboard and log output print counts and PASS/FAIL/on-time/late only, no elapsed times. <PLACEHOLDER: file:function where the dashboard formats the real-time panel>. Owner: <WHO>
 - [ ] Dashboard UI: no timing fields visible in the live page, screenshots or GIFs. Owner: <WHO>
 - [ ] Video: every frame checked with sound off; `pidin`/`slog2info` timestamp columns cropped or blurred; no stopwatch overlays. Owner: <WHO>
@@ -61,10 +63,9 @@ Owner column: put one name per line (Luv / Gatik / Tanush). `<WHO>` = not yet as
 - [ ] Innovation: AI off the critical path + citation checker shown in the video. Owner: <WHO>
 - [ ] judge-qa.md answers reviewed by whoever built each part. Owner: all
 
-## F. Optional bonuses
+## F. Bonus (one project only: Amber)
 
-- [ ] **Best use of QNX-specific technologies** ($3.5k): the write-up names secpol, qnx6, real-time scheduling, (resource manager / message passing if added). No separate form; check whether a tag or checkbox is needed. <PLACEHOLDER>. Owner: <WHO>
-- [ ] **Best Codelab/Tutorial** ($3.5k): codelab written during the hackathon period, teaching a task on/for QNX 8.0, with a public **codelab URL** in the submission. Suggested: "Power-loss-safe, tamper-evident records on QNX 8.0". Owner: <WHO> (candidate: Tanush, host-only work)
+- [ ] **Best Use of QNX-specific Technologies**: the devpost.md "QNX-specific technologies" section and Evidence table cover message passing (timer pulses, the `/dev/edr` resource manager with typed `devctl`), secpol (custom `edr` class, privilege drops, secure mode), QTD and pathtrust, SLM, slogger2 and qnx6. Check whether the form needs a tick box for it. <PLACEHOLDER: check the form on qnx.devpost.com>. Owner: <WHO>
 - [ ] **Community Choice**: share the Devpost link with friends/classmates once submitted. Owner: all
 
 ## G. Final 30 minutes
