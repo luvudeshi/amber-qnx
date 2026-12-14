@@ -4,13 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0 */
 import { fitCanvas, h, FONT_UI, FONT_NUM, clamp } from './util.js';
 
-const INK = '#24272C', INK2 = '#5B6068', GRID = '#D3D5CF', BASE = '#B9BBB5';
-const SURFACE = '#ECEDE9';
+const INK = '#24272C', INK2 = '#5B6068', BASE = '#B9BBB5';
+const SURFACES = { '#ECEDE9': '#D9DBD5', '#DCDDD8': '#CBCDC7' };   // surface -> grid one step off it
 
 export class LineChart {
   /**
    * o: { name, unit, color, fmt(v), y: [lo, hi] | (vals) => [lo, hi], ticks(lo, hi) => [], showX,
-   *      xTicks: [[x, label]], fmtX(x), refs: [{y, label}], vlines: [{x, label}], endLabel: bool }
+   *      xTicks: [[x, label]], xTicksNarrow, refs: [{y, label}], vlines: [{x, label}], endLabel: bool,
+   *      labelAt: x (put the direct label on this x, not the last sample), tailAfter: x (tint the line past it),
+   *      surface: the background the chart sits on }
    */
   constructor(host, o) {
     this.host = host;
@@ -19,6 +21,8 @@ export class LineChart {
     this.xs = []; this.ys = []; this.bands = []; this.x = [0, 1];
     this.hi = null;                      // citation highlight {x} | {x0, x1}
     this.group = null;
+    this.surface = o.surface || '#ECEDE9';
+    this.grid = SURFACES[this.surface] || '#D3D5CF';
   }
   set({ xs, ys, bands = [], x }) {
     this.xs = xs; this.ys = ys; this.bands = bands;
@@ -81,7 +85,7 @@ export class LineChart {
     g.lineWidth = 1;
     for (const t of ticks) {
       const yy = Math.round(Y(t)) + 0.5;
-      g.strokeStyle = t === 0 ? BASE : GRID;
+      g.strokeStyle = t === 0 ? BASE : this.grid;
       g.beginPath(); g.moveTo(L, yy); g.lineTo(w - R, yy); g.stroke();
       g.fillStyle = INK2;
       g.fillText(fmtTick(t), L - 8, yy);
@@ -90,7 +94,8 @@ export class LineChart {
     if (o.showX !== false && o.xTicks) {
       g.textAlign = 'center';
       g.textBaseline = 'alphabetic';
-      for (const [xv, label] of o.xTicks) {
+      const xt = w - L - R < 300 && o.xTicksNarrow ? o.xTicksNarrow : o.xTicks;
+      for (const [xv, label] of xt) {
         const xx = X(xv);
         if (xx < L - 1 || xx > w - R + 1) continue;
         g.fillStyle = INK2;
@@ -102,9 +107,12 @@ export class LineChart {
       const xx = Math.round(X(v.x)) + 0.5;
       g.strokeStyle = INK2; g.lineWidth = 1;
       g.beginPath(); g.moveTo(xx, T); g.lineTo(xx, H - B); g.stroke();
-      if (v.label) {
-        g.font = `500 13px ${FONT_UI}`; g.fillStyle = INK; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
-        g.fillText(v.label, xx - 5, T + 12);
+      if (v.label) {                       // at the foot of the plot, clear of the line
+        g.font = `500 13px ${FONT_UI}`; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+        const tw = g.measureText(v.label).width;
+        g.fillStyle = this.surface; g.fillRect(xx - 8 - tw, H - B - 19, tw + 6, 16);
+        g.fillStyle = INK;
+        g.fillText(v.label, xx - 5, H - B - 6);
       }
     }
     // thresholds: dashed, because they are thresholds
@@ -114,8 +122,6 @@ export class LineChart {
       g.strokeStyle = INK; g.lineWidth = 1; g.setLineDash([5, 4]);
       g.beginPath(); g.moveTo(L, yy); g.lineTo(w - R, yy); g.stroke();
       g.restore();
-      g.font = `500 13px ${FONT_UI}`; g.fillStyle = INK; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
-      g.fillText(r.label, L + 6, yy - 5);
     }
 
     // the line
@@ -124,31 +130,57 @@ export class LineChart {
     if (xs.length) {
       g.save();
       g.beginPath(); g.rect(L, T - 2, w - L - R, H - T - B + 4); g.clip();
-      g.strokeStyle = o.color; g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
-      g.beginPath();
-      let started = false;
-      for (let i = 0; i < xs.length; i++) {
-        if (xs[i] < x0 - 1e-9 || xs[i] > x1 + 1e-9 || ys[i] == null) continue;
-        const px = X(xs[i]), py = Y(clamp(ys[i], y0, y1));
-        if (!started) { g.moveTo(px, py); started = true; } else g.lineTo(px, py);
-        last = i;
+      g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
+      const cut = o.tailAfter ?? Infinity;
+      for (const part of ['main', 'tail']) {
+        g.strokeStyle = o.color;
+        g.globalAlpha = part === 'tail' ? 0.35 : 1;
+        g.beginPath();
+        let started = false;
+        for (let i = 0; i < xs.length; i++) {
+          if (xs[i] < x0 - 1e-9 || xs[i] > x1 + 1e-9 || ys[i] == null) continue;
+          const inTail = xs[i] > cut + 1e-9;
+          if (part === 'main' ? inTail : xs[i] < cut - 1e-9) continue;
+          const px = X(xs[i]), py = Y(clamp(ys[i], y0, y1));
+          if (!started) { g.moveTo(px, py); started = true; } else g.lineTo(px, py);
+          if (part === 'main') last = i;
+        }
+        g.stroke();
       }
-      g.stroke();
+      g.globalAlpha = 1;
       g.restore();
     }
-    // direct end label (text in text ink, keyed by a dot in the series colour)
+    // threshold labels: right end, above their line, on a surface chip drawn over the series
+    for (const r of o.refs || []) {
+      const yy = Math.round(Y(r.y)) + 0.5;
+      g.font = `500 13px ${FONT_UI}`; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+      const tw = g.measureText(r.label).width;
+      g.fillStyle = this.surface; g.fillRect(w - R - tw - 6, yy - 18, tw + 6, 15);
+      g.fillStyle = INK;
+      g.fillText(r.label, w - R - 3, yy - 6);
+    }
+    if (o.labelAt != null && xs.length) last = this.nearestAtOrBefore(o.labelAt);
+    // direct label (text in text ink, keyed by a dot in the series colour)
     if (o.endLabel !== false && last >= 0) {
       const px = X(xs[last]), py = Y(clamp(ys[last], y0, y1));
-      dot(g, px, py, o.color);
+      dot(g, px, py, o.color, this.surface);
       g.font = `700 18px ${FONT_NUM}`; g.fillStyle = INK; g.textAlign = 'left'; g.textBaseline = 'middle';
-      g.fillText(`${o.fmt(ys[last])}`, px + 9, clamp(py, T + 8, H - B - 8));
+      const txt = o.fmt(ys[last]);
+      const tw = g.measureText(txt).width;
+      const ly = clamp(py, T + 8, H - B - 8);
+      let lx = Math.max(px + 9, w - R + 6);
+      if (lx + tw > w - 2) {                 // no room in the gutter: sit the label above the point instead
+        lx = w - 2 - tw;
+        g.fillStyle = this.surface; g.fillRect(lx - 3, ly - 30, tw + 6, 20);
+        g.fillStyle = INK; g.fillText(txt, lx, ly - 20);
+      } else g.fillText(txt, lx, ly);
     }
     // citation point highlight: a calibration-target marker on the point
     if (this.hi && this.hi.x != null && xs.length) {
       const i = this.nearest(this.hi.x);
       if (i >= 0) {
         const px = X(xs[i]), py = Y(clamp(ys[i], y0, y1));
-        g.fillStyle = SURFACE; g.beginPath(); g.arc(px, py, 9, 0, 7); g.fill();
+        g.fillStyle = this.surface; g.beginPath(); g.arc(px, py, 9, 0, 7); g.fill();
         g.lineWidth = 2; g.strokeStyle = INK; g.beginPath(); g.arc(px, py, 7, 0, 7); g.stroke();
         g.fillStyle = '#F2C200'; g.beginPath(); g.arc(px, py, 5, 0, 7); g.fill();
         g.fillStyle = INK; g.beginPath(); g.moveTo(px, py); g.arc(px, py, 5, -Math.PI / 2, 0); g.closePath(); g.fill();
@@ -163,14 +195,19 @@ export class LineChart {
         const px = Math.round(X(xs[i])) + 0.5;
         g.strokeStyle = INK; g.lineWidth = 1;
         g.beginPath(); g.moveTo(px, T); g.lineTo(px, H - B); g.stroke();
-        if (ys[i] != null) dot(g, X(xs[i]), Y(clamp(ys[i], y0, y1)), o.color);
+        if (ys[i] != null) dot(g, X(xs[i]), Y(clamp(ys[i], y0, y1)), o.color, this.surface);
       }
     }
   }
+  nearestAtOrBefore(xv) {
+    let i = this.nearest(xv);
+    while (i > 0 && this.xs[i] > xv + 1e-9) i--;
+    return i;
+  }
 }
 
-function dot(g, x, y, color) {
-  g.fillStyle = SURFACE; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
+function dot(g, x, y, color, surface) {
+  g.fillStyle = surface; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
   g.fillStyle = color; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill();
 }
 
@@ -191,12 +228,17 @@ export class ChartGroup {
     this.charts = charts;
     this.fmtX = fmtX;
     this.hover = null;
-    this.tip = h('div', { class: 'tip', hidden: true });
+    this.tip = h('div', { class: 'tip', hidden: true, 'aria-hidden': 'true' });
+    // keyboard reading is announced through one polite live line per group
+    this.say = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
+    charts[0].host.parentElement.append(this.say);
     for (const c of charts) {
       c.group = this;
       const host = c.host;
       host.tabIndex = 0;
-      host.setAttribute('aria-label', `${c.o.title}. Use the arrow keys to read values.`);
+      host.setAttribute('role', 'group');
+      host.setAttribute('aria-roledescription', 'chart');
+      host.setAttribute('aria-label', `${c.o.title}. Use the arrow keys to read values; the table below has them all.`);
       host.addEventListener('pointermove', (e) => this.point(c, e));
       host.addEventListener('pointerleave', () => this.clear());
       host.addEventListener('focus', () => { if (this.hover == null) this.setIndex(c, c.xs.length - 1); });
@@ -213,6 +255,7 @@ export class ChartGroup {
         else return;
         e.preventDefault();
         this.setIndex(c, clamp(i, 0, c.xs.length - 1));
+        this.announce = true;
       });
     }
   }
@@ -246,6 +289,10 @@ export class ChartGroup {
       tip.append(h('div', { class: 'r', style: `--c:${s.o.color}` }, h('i'), h('b', { text: v == null ? 'n/a' : s.o.fmt(v) }), h('span', { text: s.o.name })));
     }
     for (const x of this.extras?.(c.xs[i]) || []) tip.append(h('div', { class: 'r' }, h('span', { text: x })));
+    if (this.announce) {
+      this.announce = false;
+      this.say.textContent = [...tip.children].map((d) => [...d.childNodes].map((n) => n.textContent).filter(Boolean).reverse().join(' ')).join(', ');
+    }
     if (tip.parentNode !== c.host) c.host.append(tip);
     tip.hidden = false;
     const px = G.X(c.xs[i]);

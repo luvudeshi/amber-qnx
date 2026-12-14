@@ -1,69 +1,102 @@
-/* The test hall: live view and the one loud moment (impact, high-speed
- * camera, amber flood, the block dropping onto the shelf).
+/* The test hall: live view and the one loud moment (approach, impact,
+ * high-speed camera, amber flood, the block dropping onto the shelf).
  * SPDX-License-Identifier: Apache-2.0 */
-import { $, clamp, ease, easeOut, easeIn, fitCanvas, reducedMotion, FONT_NUM, FONT_UI, hashFrag, minus } from './util.js';
-import { layout, drawScene, thumbRect, CAR_M, WHEEL_R_M } from './scene.js';
-import { drawResin, makeBubbles, BLOCK } from './resin.js';
+import { $, clamp, ease, easeOut, easeIn, fitCanvas, reducedMotion, FONT_NUM, FONT_UI, hashFrag, minus, rng } from './util.js';
+import { layout, drawScene, thumbRect, renderThumb, placeObstacle, makeDebris, zeroIndex, CAR_M, WHEEL_R_M } from './scene.js';
+import { drawResin, makeBubbles, makeCaustics } from './resin.js';
 
 const G0 = 9.81;
 /* Scenario timing from src/common/scenario.c (seconds after the scenario starts). */
 export const PLAN = {
-  frontal: { impact: 7.5, brake: 6.45, a: 0.9 * G0, kind: 'barrier' },
-  'rear-end': { impact: 6.7, brake: 6.0, a: 0.8 * G0, kind: 'car' },
+  frontal: { impact: 7.5, brake: 6.45, a: 0.9 * G0, kind: 'barrier', label: 'Barrier ahead' },
+  'rear-end': { impact: 6.7, brake: 6.0, a: 0.8 * G0, kind: 'car', label: 'Stopped car ahead' },
   pothole: { impact: 6.0, kind: 'pothole' },
 };
 const SLOW = 10;               // time dilation of the high-speed camera
-const FLOOD_S = 1.9, CRYSTAL_S = 0.9, ETCH_S = 0.7, HOLD_S = 1.3, DROP_S = 1.25;
+const FLOOD_S = 1.9, CRYSTAL_S = 1.0, ETCH_S = 0.7, HOLD_S = 1.4, DROP_S = 1.35;
+const APPROACH_S = 2.4;        // the camera pulls back this long before impact
+const ZOOM_OUT = { barrier: 0.42, car: 0.62 };
+
+/** Speed at time zero, from the sealed record itself. */
+export function recordSpeed(rec) {
+  return rec?.pre ? rec.pre.speed_kmh[zeroIndex(rec)] : null;
+}
 
 export class Hall {
   constructor(canvas) {
     this.c = canvas;
+    this.el = canvas.closest('.hall');
     this.v = 0; this.vTel = 0;
     this.dist = 0; this.wheelAng = 0; this.wheelDelta = 0;
     this.tel = null;
+    this.signal = false;
     this.scn = null; this.tau = null; this.tauAt = 0;
     this.contact = false; this.crumple = 0; this.lurch = 0; this.airbag = 0;
     this.bounceT = null; this.potholeSeen = 0;
+    this.zoom = 1;
+    this.debris = null;
     this.seq = null;            // the crash sequence in progress
     this.absPhase = 0;
     this.last = performance.now();
-    this.onDrop = null;         // (rec, flyerApi) => void
-    this.ro = new ResizeObserver(() => { this.Lay = null; });
-    this.ro.observe(canvas);
+    this.dirty = true;
+    this.visible = true;
+    new ResizeObserver(() => { this.dirty = true; this.avoid = null; }).observe(canvas);
+    new IntersectionObserver((es) => { this.visible = es.some((e) => e.isIntersecting); this.dirty = true; }).observe(this.el);
+    document.addEventListener('visibilitychange', () => { this.dirty = true; });
     requestAnimationFrame((t) => this.frame(t));
   }
 
   /* ---------------- inputs ---------------- */
   update(m, tau) {
+    const p = this.tel;
     this.tel = m;
     this.vTel = m.v;
     if (tau != null) { this.tau = tau; this.tauAt = performance.now(); }
+    if (!p || p.v !== m.v || p.brake !== m.brake || p.abs !== m.abs || p.belt !== m.belt || p.crashed !== m.crashed || p.scn !== m.scn) this.dirty = true;
+  }
+  setSignal(on) {
+    if (this.signal === on) return;
+    this.signal = on;
+    if (!on) this.vTel = 0;
+    this.dirty = true;
   }
   scenario(name, known) {
     this.scn = name;
     this.tau = known ? 0 : null;
     this.tauAt = performance.now();
     this.contact = false; this.crumple = 0; this.lurch = 0; this.airbag = 0;
-    this.bounceT = null; this.potholeSeen = 0;
+    this.bounceT = null; this.potholeSeen = 0; this.debris = null;
     if (this.seq && (this.seq.phase === 'impact' || this.seq.phase === 'wait')) this.abort();
+    this.dirty = true;
   }
   tauNow() {
     if (this.tau == null) return null;
     return this.tau + Math.min(0.15, (performance.now() - this.tauAt) / 1000);
   }
 
-  /** The recorder says it's capturing: the hall becomes a high-speed camera. */
+  /** Bring the hall and the shelf under it into view (before a crash, so the drop can be seen). */
+  reveal() {
+    const r = this.el.getBoundingClientRect();
+    const sh = document.querySelector('.shelf-scroll').getBoundingClientRect();
+    if (r.top >= -2 && sh.bottom <= innerHeight + 2) return;
+    const fitsFromTop = sh.bottom - r.top + (r.top + scrollY) <= innerHeight;
+    window.scrollTo({ top: fitsFromTop ? 0 : scrollY + r.top, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  /** The recorder says it's capturing: cut to the high-speed camera. */
   crash() {
     if (this.seq) return;
     const plan = PLAN[this.scn];
     this.contact = true;
-    this.seq = {
-      phase: 'impact', t0: performance.now(), rec: null, kind: plan?.kind || 'barrier',
-      impactV: Math.round(this.v), reduced: reducedMotion(),
-    };
+    this.zoom = 1;
+    const reduced = reducedMotion();
+    this.seq = { phase: 'impact', t0: performance.now(), rec: null, kind: plan?.kind || 'barrier', reduced };
+    this.debris = reduced ? null : { list: makeDebris(Math.round(performance.now())), t: 0 };
     $('slowmo').hidden = false;
-    document.querySelector('.hall').classList.add('camera');
-    if (this.seq.reduced) this.seq.phase = 'wait';
+    this.el.classList.add('camera');
+    if (reduced) this.seq.phase = 'wait';
+    this.reveal();
+    this.dirty = true;
   }
   /** The record it sealed. */
   sealed(rec) {
@@ -73,23 +106,29 @@ export class Hall {
   }
   abort() {
     $('slowmo').hidden = true;
-    document.querySelector('.hall').classList.remove('camera', 'resin');
+    this.el.classList.remove('camera', 'resin');
     this.seq = null;
+    this.dirty = true;
   }
   busy() { return !!this.seq; }
 
-  /* ---------------- the frame loop ---------------- */
+  /* ---------------- the frame loop: draws only when something changed ---------------- */
   frame(now) {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
-    try { this.render(now, dt); } catch (e) { console.error(e); }
     requestAnimationFrame((t) => this.frame(t));
+    if (document.hidden || (!this.visible && !this.seq)) return;
+    this.live(dt);
+    const bouncing = this.bounceT != null && now - this.bounceT < 650;
+    const zooming = Math.abs(this.zoom - this.zoomTarget()) > 0.002;
+    if (!(this.dirty || this.seq || this.v > 0.01 || bouncing || zooming)) return;
+    this.dirty = false;
+    try { this.render(now, dt); } catch (e) { console.error(e); }
   }
 
   live(dt) {
     const rm = reducedMotion();
     const frozen = this.seq || (this.contact && this.scn === 'frontal');
-    const prevV = this.v;
     this.v += (this.vTel - this.v) * Math.min(1, dt * 10);
     if (Math.abs(this.v - this.vTel) < 0.05) this.v = this.vTel;
     const ms = frozen || rm ? 0 : this.v / 3.6;
@@ -97,7 +136,16 @@ export class Hall {
     this.wheelDelta = rm ? 0 : (ms / WHEEL_R_M) * (1 / 60);
     this.wheelAng += (ms / WHEEL_R_M) * dt;
     this.absPhase += dt;
-    void prevV;
+    // the approach: pull the camera back so the obstacle can be seen coming; cut back in at impact
+    const zt = this.zoomTarget();
+    if (this.contact || this.seq || rm) this.zoom = zt;
+    else this.zoom += (zt - this.zoom) * Math.min(1, dt * 2.6);
+  }
+  zoomTarget() {
+    const plan = PLAN[this.scn];
+    const tau = this.tauNow();
+    if (!plan || !ZOOM_OUT[plan.kind] || this.contact || this.seq || tau == null || reducedMotion()) return 1;
+    return tau > plan.impact - APPROACH_S && tau < plan.impact + 1 ? ZOOM_OUT[plan.kind] : 1;
   }
 
   /** Where is the obstacle? Distance (m) from the car's front to it, predicted from the scenario plan. */
@@ -121,19 +169,17 @@ export class Hall {
     const t = this.tel;
     const plan = PLAN[this.scn];
     const rm = reducedMotion();
-    let carX = Lay.rear;
-    const c = this.crumple;
-    let obstacle = null, pothole = null;
+    let carX = Lay.rear, obstacle = null, pothole = null, board = null;
     const gap = this.gapM();
     if (plan && plan.kind !== 'pothole') {
       if (gap != null && gap <= 0 && !this.contact) this.contact = true;
-      const visible = gap != null && gap * Lay.pxm < Lay.W && (!rm || this.contact);
-      if (this.contact || visible) {
-        const face = carX + Lay.L * (1 - 0.13 * c) + (this.contact ? 0 : gap * Lay.pxm);
-        const shift = this.contact && plan.kind === 'barrier' ? c * 0.3 * Lay.pxm : 0;
-        obstacle = { kind: plan.kind, face: face + shift, push: plan.kind === 'car' ? c * 0.25 * Lay.pxm : 0 };
-        carX += shift;
+      const front = Lay.rear + Lay.L;
+      const onScreen = gap != null && front + gap * Lay.pxm < Lay.W + 40;
+      if (this.contact || (onScreen && !rm)) {
+        const pl = placeObstacle(Lay, plan.kind, this.contact ? 0 : gap * Lay.pxm, this.contact, this.crumple);
+        carX = pl.carX; obstacle = pl.obstacle;
       }
+      if (!this.contact && !this.seq && gap != null && (rm || !onScreen)) board = { label: plan.label, m: gap };
     }
     if (plan && plan.kind === 'pothole' && gap != null) {
       const frontWheel = carX + Lay.L * 0.79;
@@ -149,36 +195,55 @@ export class Hall {
       const s = (now - this.bounceT) / 1000;
       bounce = s < 0.6 ? this.bounceA * Lay.pxm * 0.09 * Math.exp(-s * 7) * Math.cos(s * 32) : 0;
     }
-    const pxPerFrame = (this.seq || (this.contact && this.scn === 'frontal')) || rm ? 0 : (this.v / 3.6) * Lay.pxm / 60;
+    const still = this.seq || (this.contact && this.scn === 'frontal') || rm;
+    const pxPerFrame = still ? 0 : (this.v / 3.6) * Lay.pxm / 60;
     const brake = !!t?.brake;
     const abs = !!t?.abs;
+    // ABS: a gentle 2.5 Hz pulse of the brake glow (below the 3-flashes-a-second limit)
+    const glow = brake ? (abs && !rm ? 0.55 + 0.45 * Math.sin(this.absPhase * 2 * Math.PI * 2.5) : 0.8) : 0;
     return {
       floorOff: this.dist * Lay.pxm, dist: this.dist, pxPerFrame, blur: rm || this.seq ? 0 : clamp((this.v - 25) / 90, 0, 1),
-      carX, crumple: c, brake, belt: t ? t.belt !== 0 : true,
-      brakeGlow: brake ? (abs && !rm ? 0.35 + 0.65 * (Math.sin(this.absPhase * 2 * Math.PI * 5) > 0 ? 1 : 0.2) : 0.8) : 0,
+      carX, crumple: this.crumple, brake, belt: t ? t.belt !== 0 : true, brakeGlow: glow,
       airbag: this.airbag, lurch: this.lurch, wheelAng: this.wheelAng, wheelDelta: this.wheelDelta,
-      bounce, obstacle, pothole, camera: !!this.seq,
+      bounce, obstacle, pothole, board, camera: !!this.seq, avoid: this.avoidRect(),
+      debris: this.debris ? { list: this.debris.list, x: Lay.rear + Lay.L, t: this.debris.t } : null,
     };
   }
 
+  /** The HTML readout's horizontal extent over the canvas: no ruler labels under it. */
+  avoidRect() {
+    if (this.avoid !== null && this.avoid !== undefined) return this.avoid || null;
+    const ro = this.el.querySelector('.hall-readout');
+    const cr = this.c.getBoundingClientRect(), r = ro.getBoundingClientRect();
+    const inside = r.bottom <= cr.bottom + 1 && r.top >= cr.top - 1;
+    this.avoid = inside ? { x0: r.left - cr.left, x1: r.right - cr.left } : false;
+    return this.avoid || null;
+  }
+
   render(now, dt) {
-    const { g, w: W, h: H, dpr } = fitCanvas(this.c);
-    const Lay = layout(W, H);
+    const { g, w: W, h: H, dpr } = fitCanvas(this.c, 1.5);
+    const Lay = layout(W, H, this.zoom, dpr);
     this.Lay = Lay;
-    this.live(dt);
     const s = this.seq;
-    if (!s || s.phase === 'impact' || s.phase === 'wait' || s.phase === 'drop' || s.phase === 'reduced-hold' && false) {
-      if (s && (s.phase === 'impact' || s.phase === 'wait')) this.advanceImpact(now, s);
-      const S = this.scene(Lay, now);
-      g.clearRect(0, 0, W, H);
-      drawScene(g, Lay, S);
-      if (s && (s.phase === 'impact' || s.phase === 'wait')) this.cameraOverlay(g, Lay, now, s, S);
-      if (s && s.phase === 'drop') this.advanceDrop(now, s);
-      return;
+    if (s && s.phase !== 'impact' && s.phase !== 'wait' && s.phase !== 'drop') { this.advanceResin(g, W, H, now, s); return; }
+    if (s && (s.phase === 'impact' || s.phase === 'wait')) this.advanceImpact(now, s);
+    const S = this.scene(Lay, now);
+    this.lastS = S;
+    g.clearRect(0, 0, W, H);
+    g.save();
+    if (s && !s.reduced && s.phase === 'impact') {           // camera shake for the first instants
+      const e = (now - s.t0) / 1000;
+      if (e < 0.18) { const k = 7 * (1 - e / 0.18), r = rng(Math.round(now)); g.translate((r() - 0.5) * 2 * k, (r() - 0.5) * 2 * k); }
     }
-    // resin phases draw over the frozen frame
-    this.advanceResin(g, W, H, now, s);
-    void dpr;
+    drawScene(g, Lay, S);
+    g.restore();
+    if (!this.signal && !s) {                                  // no telemetry: grey the hall out
+      g.fillStyle = 'rgba(228,229,225,.6)';
+      g.fillRect(0, 0, W, H);
+    }
+    if (s && (s.phase === 'impact' || s.phase === 'wait')) this.cameraOverlay(g, Lay, now, s);
+    if (s && s.phase === 'drop') this.advanceDrop(now, s);
+    void dt;
   }
 
   /* ---------------- impact: the high-speed camera ---------------- */
@@ -192,24 +257,30 @@ export class Hall {
   advanceImpact(now, s) {
     const elapsed = (now - s.t0) / 1000;
     let ms = s.reduced ? 250 : clamp((elapsed * 1000) / SLOW, 0, 250);
-    // the camera can't run ahead of the data: until the record arrives, hold near the start
-    if (!s.rec && !s.reduced) ms = Math.min(ms, 40 + elapsed * 6);
-    s.ms = Math.max(s.ms || 0, ms);
+    // the camera can't run ahead of the data: until the record arrives, hold near the start;
+    // with only the trigger seal so far, run as far as its delta-V goes
     const rec = s.rec;
+    if (!rec && !s.reduced) ms = Math.min(ms, 40 + elapsed * 6);
+    const complete = rec && (!rec.preOnly || elapsed > 10);
+    if (rec && !complete) ms = Math.min(ms, (rec.dv_kmh.length - 1) * 10);
+    s.ms = Math.max(s.ms || 0, ms);
     const max = rec ? Math.max(1, Math.abs(rec.max_dv_kmh)) : 40;
-    const cmax = rec ? clamp(max / 42, 0.3, 1) : (s.kind === 'barrier' ? 0.9 : 0.5);
+    const cmax = rec ? clamp(max / 40, 0.35, 1) : (s.kind === 'barrier' ? 0.9 : 0.5);
     const dv = rec ? Math.abs(this.dvAt(s.ms)) : (s.ms / 250) * max * 0.3;
+    // crush only grows: the frame freezes at maximum crush, never after a rebound
     this.crumple = Math.max(this.crumple, clamp(dv / max, 0, 1) * cmax);
-    this.lurch = clamp(dv / max, 0, 1);
+    this.lurch = Math.max(this.lurch, clamp(dv / max, 0, 1));
     const bag = rec ? rec.airbag : s.kind === 'barrier';
-    this.airbag = bag ? clamp((dv - 8) / 7, 0, 1) : 0;
+    this.airbag = bag ? clamp((dv - 8) / 6, 0, 1) : 0;
+    if (this.debris) this.debris.t = s.ms / 1000;
     $('slowmo-ms').textContent = `+${Math.round(s.ms)}`;
     const sub = document.querySelector('.slowmo-sub');
     if (!rec && (s.ms >= 250 || elapsed > 2.5)) sub.textContent = 'Sealing the record';
+    else if (rec && !complete && s.ms >= (rec.dv_kmh.length - 1) * 10) sub.textContent = 'Sealed at the trigger, completing the record';
     else sub.textContent = s.reduced ? 'Crash recorded: 250 ms after time zero' : 'after time zero, slowed 10 times';
-    if (s.ms >= 250 && rec) {
+    if (complete && s.ms >= Math.min(250, (rec.dv_kmh.length - 1) * 10)) {
       if (!s.endAt) s.endAt = now;
-      if (now - s.endAt > (s.reduced ? 0 : 450)) this.startResin(now, s);
+      if (now - s.endAt > (s.reduced ? 0 : 500)) this.startResin(now, s);
     }
     if (!rec && elapsed > 12) {                 // nothing came back
       this.abort();
@@ -217,7 +288,7 @@ export class Hall {
     }
   }
 
-  cameraOverlay(g, Lay, now, s, S) {
+  cameraOverlay(g, Lay, now, s) {
     const { W, H } = Lay;
     // registration marks of the camera frame
     g.strokeStyle = '#24272C'; g.lineWidth = 2;
@@ -230,17 +301,16 @@ export class Hall {
     // the strobe: one white flash
     const e = (now - s.t0) / 1000;
     if (!s.reduced && e < 0.32) {
-      g.fillStyle = `rgba(255,255,255,${0.92 * (1 - easeOut(e / 0.32))})`;
+      g.fillStyle = `rgba(255,255,255,${0.94 * (1 - easeOut(e / 0.32))})`;
       g.fillRect(0, 0, W, H);
     }
-    void S;
   }
 
   wallPlot(g, Lay, s) {
     const { W, H } = Lay;
     const box = Lay.mobile
-      ? { x: 34, y: H * 0.17, w: W * 0.5, h: H * 0.3 }
-      : { x: Math.max(64, W * 0.045), y: H * 0.25, w: W * 0.32, h: H * 0.34 };
+      ? { x: 34, y: H * 0.2, w: W * 0.44, h: H * 0.3 }
+      : { x: Math.max(64, W * 0.045), y: H * 0.22, w: W * 0.3, h: H * 0.32 };
     const lo = -Math.max(45, Math.ceil((Math.abs(s.rec?.max_dv_kmh || 40) + 4) / 5) * 5);
     const X = (ms) => box.x + (ms / 250) * box.w;
     const Y = (v) => box.y + (v / lo) * box.h;
@@ -253,22 +323,28 @@ export class Hall {
     g.strokeStyle = '#24272C'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(box.x, box.y); g.lineTo(box.x + box.w, box.y); g.stroke();
     g.font = `600 13px ${FONT_NUM}`;
-    g.fillStyle = '#5B6068';
+    g.fillStyle = '#24272C';
     g.textAlign = 'right';
     g.fillText('0', box.x - 8, box.y + 4);
     g.fillText(minus(String(lo)), box.x - 8, Y(lo) + 4);
     g.strokeStyle = '#24272C'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(box.x, box.y); g.lineTo(box.x, Y(lo)); g.stroke();
     g.textAlign = 'center';
-    for (const ms of [0, 50, 100, 150, 200, 250]) g.fillText(`${ms}`, X(ms), Y(lo) + 18);
-    g.textAlign = 'right';
-    g.fillText('ms', box.x + box.w + 24, Y(lo) + 18);
-    // thresholds
+    const ticks = Lay.mobile ? [0, 100, 200] : [0, 50, 100, 150, 200, 250];
+    for (const ms of ticks) g.fillText(`${ms}`, X(ms), Y(lo) + 18);
+    g.textAlign = 'left';
+    g.fillText('ms', box.x + box.w + 8, Y(lo) + 18);
+    // thresholds: labels at the right end, above the line, on a plaster chip
     g.setLineDash([6, 5]); g.lineWidth = 1.2; g.strokeStyle = '#24272C';
     for (const [v, label] of [[-8, 'Trigger, 8 km/h'], [-25, 'Lock, 25 km/h']]) {
       g.beginPath(); g.moveTo(box.x, Y(v)); g.lineTo(box.x + box.w, Y(v)); g.stroke();
-      g.font = `500 13px ${FONT_UI}`; g.fillStyle = '#24272C'; g.textAlign = 'right';
-      g.fillText(label, box.x + box.w, Y(v) - 5);
+      if (Lay.mobile) continue;
+      g.font = `500 13px ${FONT_UI}`;
+      const tw = g.measureText(label).width;
+      g.fillStyle = 'rgba(236,237,233,.92)';
+      g.fillRect(box.x + box.w - tw - 6, Y(v) - 20, tw + 6, 16);
+      g.fillStyle = '#24272C'; g.textAlign = 'right';
+      g.fillText(label, box.x + box.w - 3, Y(v) - 7);
     }
     g.setLineDash([]);
     const rec = s.rec;
@@ -293,7 +369,7 @@ export class Hall {
         g.beginPath(); g.arc(X(ti * 10), Y(-8), 5, 0, 7); g.fill(); g.stroke();
       }
     } else {
-      g.font = `500 15px ${FONT_UI}`; g.fillStyle = '#5B6068'; g.textAlign = 'left';
+      g.font = `500 15px ${FONT_UI}`; g.fillStyle = '#24272C'; g.textAlign = 'left';
       g.fillText('Waiting for the recorder to seal the record', box.x, box.y + 28);
     }
     g.restore();
@@ -303,74 +379,85 @@ export class Hall {
   startResin(now, s) {
     const Lay = this.Lay;
     const { W, H } = Lay;
-    // the impact speed is part of the evidence: cut it into the frame before freezing
-    this.burnSpeed();
-    // freeze the frame exactly as the camera saw it, wall plot included
+    const S = this.lastS;
+    // the impact speed from the record is part of the evidence: cut it into the frame before freezing
+    this.burnSpeed(s.rec);
     const fr = document.createElement('canvas');
     fr.width = this.c.width; fr.height = this.c.height;
     fr.getContext('2d').drawImage(this.c, 0, 0);
     s.frozen = fr;
-    // the 4:3 crop around the car becomes the block's picture
-    const tr = thumbRect(Lay, this.scene(Lay, now).carX);
-    const sx = this.c.width / W;
-    const th = document.createElement('canvas');
-    th.width = 352; th.height = 264;
-    // draw a clean crop without the camera marks
-    th.getContext('2d').drawImage(this.c, tr.x * sx, tr.y * sx, tr.w * sx, tr.h * sx, 0, 0, 352, 264);
-    s.thumb = th;
-    s.thumbRect = tr;
+    // the block's picture: a clean 4:3 crop around the car, without the overlays
+    s.thumbRect = thumbRect(Lay, S.carX);
+    s.thumb = renderThumb(Lay, S);
     s.bubbles = makeBubbles(W, H, s.rec.seq);
+    s.caustics = makeCaustics(W, H, s.rec.seq * 13 + 1);
+    s.focus = { x: S.carX + Lay.L * 0.55, y: Lay.gy - Lay.L * 0.16 };
     s.phase = s.reduced ? 'hold' : 'flood';
     s.pt = now;
     $('slowmo').hidden = true;
-    const hallEl = document.querySelector('.hall');
-    hallEl.classList.remove('camera');
-    hallEl.classList.add('resin');
-    this.onFreeze?.(s.rec, th);
+    this.el.classList.remove('camera');
+    this.el.classList.add('resin');
+    this.onFreeze?.(s.rec, s.thumb);
   }
 
   advanceResin(g, W, H, now, s) {
     const e = (now - s.pt) / 1000;
     const rec = s.rec;
     const lines = this.etchLines(W, H, rec);
+    const base = { bubbles: s.bubbles, caustics: s.caustics, focus: s.focus, refr: 1 };
     let st;
     if (s.phase === 'flood') {
       const p = ease(e / FLOOD_S);
-      st = { level: H + 30 - p * (H + 110), t: e, amp: 1, refr: 1, bubbles: s.bubbles };
+      st = { ...base, level: H + 30 - p * (H + 110), t: e, amp: 1, set: 0 };
       if (e >= FLOOD_S) { s.phase = 'crystal'; s.pt = now; s.tFreeze = e; }
     } else if (s.phase === 'crystal') {
       const p = clamp(e / CRYSTAL_S, 0, 1);
-      st = { level: -80, t: s.tFreeze, amp: 1 - p, refr: 1, sweep: p, bubbles: s.bubbles, full: true };
+      st = { ...base, level: -80, t: s.tFreeze, amp: 1 - p, sweep: p, set: ease(p) };
       if (e >= CRYSTAL_S) { s.phase = 'etch'; s.pt = now; }
     } else if (s.phase === 'etch') {
-      st = { level: -80, t: s.tFreeze, amp: 0, refr: 1, bubbles: s.bubbles, full: true, etch: { lines, p: e / ETCH_S } };
-      if (e >= ETCH_S + HOLD_S) this.startDrop(now, s);
+      st = { ...base, level: -80, t: s.tFreeze, amp: 0, set: 1, etch: { lines, p: e / ETCH_S } };
+      if (e >= ETCH_S + HOLD_S) { this.startDrop(now, s); }
     } else if (s.phase === 'hold') {           // reduced motion: the sealed state, shown directly
-      st = { level: -80, t: 0, amp: 0, refr: 1, bubbles: s.bubbles, full: true, etch: { lines, p: 1 } };
+      st = { ...base, level: -80, t: 0, amp: 0, set: 1, etch: { lines, p: 1 } };
       if (e >= 3.2) { this.finish(s); return; }
+    } else if (s.phase === 'predrop') {        // waiting for the page to bring the shelf into view
+      st = { ...base, level: -80, t: s.tFreeze || 0, amp: 0, set: 1, etch: { lines, p: 1 } };
+      if (now >= s.dropAt) this.beginDrop(now, s);
     }
     g.clearRect(0, 0, W, H);
     drawResin(g, s.frozen, W, H, st);
   }
 
-  burnSpeed() {
-    const el = $('speed');
-    if (!el || this.Lay.mobile) return;
-    const cr = this.c.getBoundingClientRect(), r = el.getBoundingClientRect();
-    const cs = getComputedStyle(el.parentElement);
+  burnSpeed(rec) {
+    const v = recordSpeed(rec);
+    if (v == null) return;
+    const text = v.toFixed(1);
     const g = this.c.getContext('2d');
     g.save();
-    g.font = `800 ${cs.fontSize} ${FONT_NUM}`;
     g.fillStyle = '#24272C';
     g.textBaseline = 'alphabetic';
     g.textAlign = 'left';
+    if (this.Lay.mobile) {                    // the readout sits below the canvas on phones
+      g.font = `800 36px ${FONT_NUM}`;
+      g.fillText(text, 16, 44);
+      const w = g.measureText(text).width;
+      g.font = `700 15px ${FONT_NUM}`;
+      g.fillText('km/h at impact', 22 + w, 44);
+      g.restore();
+      return;
+    }
+    const el = $('speed');
+    el.textContent = text;
+    const cr = this.c.getBoundingClientRect(), r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el.parentElement);
+    g.font = `800 ${cs.fontSize} ${FONT_NUM}`;
     // a zero-size inline-block sits exactly on the numeral's baseline
     const probe = document.createElement('span');
     probe.style.cssText = 'display:inline-block;width:0;height:0';
     el.parentElement.append(probe);
     const base = probe.getBoundingClientRect().top - cr.top;
     probe.remove();
-    g.fillText(el.textContent, r.left - cr.left, base);
+    g.fillText(text, r.left - cr.left, base);
     const u = el.nextElementSibling.getBoundingClientRect();
     g.font = `700 24px ${FONT_NUM}`;
     g.fillText('km/h at impact', u.left - cr.left, base);
@@ -379,13 +466,13 @@ export class Hall {
 
   etchLines(W, H, rec) {
     const mobile = W < 760;
-    const big = mobile ? 64 : Math.round(clamp(H * 0.2, 80, 140));
-    const x = mobile ? 18 : W * 0.56;
-    const y = mobile ? H * 0.42 : H * 0.3;
+    const big = mobile ? 48 : Math.round(clamp(H * 0.2, 80, 140));
+    const x = mobile ? W * 0.5 : W * 0.56;
+    const y = mobile ? H * 0.24 : H * 0.3;
     return [
       { text: `Record ${rec.seq}`, font: `800 ${big}px ${FONT_NUM}`, x, y },
-      { text: 'Sealed, signed and chained', font: `700 ${mobile ? 18 : 28}px ${FONT_NUM}`, x: x + 3, y: y + (mobile ? 28 : 44) },
-      { text: `Hash ${hashFrag(rec.hash, 16)}`, font: `600 ${mobile ? 15 : 22}px ${FONT_NUM}`, x: x + 3, y: y + (mobile ? 50 : 76) },
+      { text: 'Sealed, signed and chained', font: `700 ${mobile ? 16 : 30}px ${FONT_NUM}`, x: x + 3, y: y + (mobile ? 24 : 46) },
+      { text: `Hash ${hashFrag(rec.hash, 16)}`, font: `700 ${mobile ? 15 : 26}px ${FONT_NUM}`, x: x + 3, y: y + (mobile ? 44 : 80) },
     ];
   }
 
@@ -393,6 +480,20 @@ export class Hall {
   startDrop(now, s) {
     const target = this.onDropTarget?.(s.rec);
     if (!target) { this.finish(s); return; }
+    s.target = target;
+    // the shelf slot and the hall must both be on screen; if not, scroll first, then drop
+    const tr = target.rect(), hr = this.c.getBoundingClientRect();
+    const shelfW = target.viewWidth?.() ?? innerWidth;
+    if (tr.top + tr.height > innerHeight - 8 || hr.top < -hr.height * 0.25 || tr.left < 0 || tr.left + tr.width > shelfW) {
+      target.scrollIn();
+      s.phase = 'predrop';
+      s.dropAt = now + 700;
+      return;
+    }
+    this.beginDrop(now, s);
+  }
+
+  beginDrop(now, s) {
     const hallR = this.c.getBoundingClientRect();
     const fly = document.createElement('div');
     fly.className = 'flyer';
@@ -403,26 +504,29 @@ export class Hall {
     fly.style.cssText = 'overflow:hidden;border-radius:0;';
     fly.append(img);
     document.body.append(fly);
-    s.fly = { el: fly, img, hall: { w: hallR.width, h: hallR.height }, target };
+    s.fly = { el: fly, img, target: s.target, hall0: { left: hallR.left, top: hallR.top, width: hallR.width, height: hallR.height } };
     s.phase = 'drop';
     s.pt = now;
-    document.querySelector('.hall').classList.remove('resin');
-    target.scrollIn?.();
+    this.el.classList.remove('resin');
   }
 
   advanceDrop(now, s) {
     const f = s.fly;
     const e = (now - s.pt) / 1000;
     const p = clamp(e / DROP_S, 0, 1);
-    const hallR = this.c.getBoundingClientRect();
-    const tr = f.target.rect();                 // block body rect, live (the page may be scrolling)
+    const hallR = f.hall0;                      // pinned where the hall was when the drop began
+    const tr = f.target.rect();                 // block body rect
     const crop = s.thumbRect;                   // in hall CSS px
-    // stage 1 (0-0.38): the frame closes in on the car and shrinks a little in place;
+    // stage 1 (0-0.4): the frame closes in on the car and shrinks a little in place;
     // stage 2: it falls onto the shelf and shrinks to the block.
-    const p1 = ease(clamp(p / 0.38, 0, 1));
-    const p2 = clamp((p - 0.38) / 0.62, 0, 1);
+    const p1 = ease(clamp(p / 0.4, 0, 1));
+    const p2 = clamp((p - 0.4) / 0.6, 0, 1);
     const SC1 = 0.82, K = tr.width / crop.w;
     let scale, box;
+    if (!f.cr) {                                // where stage 1 ends; a late first frame can skip stage 1
+      const cx = hallR.left + crop.x + crop.w / 2, cy = hallR.top + crop.y + crop.h / 2;
+      f.cr = { x: cx - crop.w * SC1 / 2, y: cy - crop.h * SC1 / 2, w: crop.w * SC1, h: crop.h * SC1 };
+    }
     if (p2 <= 0) {
       scale = 1 + (SC1 - 1) * p1;
       const cx = hallR.left + crop.x + crop.w / 2, cy = hallR.top + crop.y + crop.h / 2;
@@ -440,7 +544,7 @@ export class Hall {
       const cr = f.cr;
       box = {
         x: cr.x + (tr.left - cr.x) * q,
-        y: cr.y + (tr.top - cr.y) * fall - Math.sin(p2 * Math.PI) * 50,
+        y: cr.y + (tr.top - cr.y) * fall - Math.sin(p2 * Math.PI) * 40,
         w: crop.w * scale, h: crop.h * scale,
       };
       f.o = { x: box.x - crop.x * scale, y: box.y - crop.y * scale };
@@ -456,8 +560,9 @@ export class Hall {
   finish(s) {
     s.fly?.el.remove();
     $('slowmo').hidden = true;
-    document.querySelector('.hall').classList.remove('camera', 'resin');
+    this.el.classList.remove('camera', 'resin');
     this.seq = null;
+    this.dirty = true;
     this.onLanded?.(s.rec);
   }
 }

@@ -31,7 +31,7 @@ export class Tamper {
   render(d) {
     const msg = (t) => { this.list.replaceChildren(); this.empty.hidden = false; this.empty.textContent = t; };
     if (!d.available) return msg('Tamper attempts are read from the QNX target’s system log. This dashboard reads records from this computer, so there is no log to show. Set AMBER_SECURITY_CMD to read one.');
-    if (!d.ok) return msg(`Can't read the QNX target's log: ${d.error}. Check that the target is running (host/qemu/run.sh).`);
+    if (!d.ok) return msg(`Can’t read the QNX target’s log: ${d.error}. Check that the target is running (host/qemu/run.sh).`);
     if (!d.attempts.length) return msg('No tamper attempts logged yet. The decoy infotainment app isn’t running on the QNX target yet. Once it is, each attempt to change or delete a record shows here.');
     this.empty.hidden = true;
     this.list.replaceChildren(...d.attempts.map((a) => h('li', {},

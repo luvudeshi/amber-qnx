@@ -8,23 +8,34 @@ import { renderStillFrame, zeroIndex } from './scene.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
 
 const ZERO = '0'.repeat(64);
-const thumbs = new Map();                     // record hash -> 4:3 canvas of the frozen frame
+
+/* The recorder seals each crash twice: phase 1 at the trigger (so a power cut
+ * during the pulse still leaves evidence) and phase 2 after the 250 ms pulse,
+ * chained to phase 1. Each file is its own block; records.js picks between them.
+ * crashFor gives the newest file of a crash, flagged when phase 2 hasn't landed. */
+export function crashFor(records, seq) {
+  const r = pickRecord(records, seq);
+  return r ? { ...r, preOnly: r.phase === 'pre' } : null;
+}
+
+const thumbs = new Map();                     // crash key -> 4:3 canvas of the frozen frame
+const tkey = (rec) => `${rec.seq}-${rec.time_zero_ms}`;  // the same for both phases of one crash
 
 export function keepThumb(rec, canvas) {
-  thumbs.set(rec.hash, canvas);
-  try { sessionStorage.setItem(`amber-frame-${rec.hash}`, canvas.toDataURL('image/jpeg', 0.82)); } catch {}
+  thumbs.set(tkey(rec), canvas);
+  try { sessionStorage.setItem(`amber-frame-${tkey(rec)}`, canvas.toDataURL('image/jpeg', 0.82)); } catch {}
 }
 function thumbFor(rec, done) {
-  if (thumbs.has(rec.hash)) return thumbs.get(rec.hash);
+  if (thumbs.has(tkey(rec))) return thumbs.get(tkey(rec));
   let url = null;
-  try { url = sessionStorage.getItem(`amber-frame-${rec.hash}`); } catch {}
+  try { url = sessionStorage.getItem(`amber-frame-${tkey(rec)}`); } catch {}
   if (url) {
     const img = new Image();
     img.onload = () => {
       const c = document.createElement('canvas');
       c.width = img.width; c.height = img.height;
       c.getContext('2d').drawImage(img, 0, 0);
-      thumbs.set(rec.hash, c);
+      thumbs.set(tkey(rec), c);
       done();
     };
     img.src = url;
@@ -32,16 +43,17 @@ function thumbFor(rec, done) {
   }
   if (!rec.pre || !rec.pre.n || isErased(rec)) return null;
   const c = renderStillFrame(rec);
-  thumbs.set(rec.hash, c);
+  thumbs.set(tkey(rec), c);
   return c;
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export class Shelf {
-  constructor({ onSelect }) {
+  constructor({ onSelect, verdict }) {
     this.list = $('shelf');
     this.onSelect = onSelect;
+    this.verdict = verdict || (() => null);       // seq -> "Sealed within the 100 ms deadline" (phase 1; known for crashes sealed while watching)
     this.records = [];
     this.selected = null;
     this.landing = null;
@@ -59,20 +71,18 @@ export class Shelf {
     el.classList.remove('bad');
     if (!d) { el.textContent = 'Reading records'; return; }
     if (!d.ok) {
-      el.textContent = `Can't read the records: ${d.error || 'no answer'}. Check that the QNX target is running (host/qemu/run.sh), then check again.`;
+      el.textContent = `Can’t read the records: ${d.error || 'no answer'}. Check that the QNX target is running (host/qemu/run.sh), then check again.`;
       el.classList.add('bad');
       return;
     }
     const n = this.records.length;
     const bad = this.records.filter((r) => !r.ok).length;
     const parts = [];
-    if (!n) parts.push('Nothing recorded yet.');
-    else if (!bad) parts.push(`${plural(n, 'record', 'records')}, every signature and chain link verified.`);
+    if (!n) { el.textContent = ''; return; }        // the empty slot on the ledge says it
+    if (!bad) parts.push(`${plural(n, 'record', 'records')}, every signature and chain link verified.`);
     else parts.push(`${plural(n, 'record', 'records')}. ${plural(bad, 'record fails', 'records fail')} verification.`);
     const outcome = {
-      absent: 'No sealed event.',
-      'pre-only': 'Newest event is phase-1 intact.',
-      full: 'Newest event is the full record.',
+      'pre-only': 'Newest crash is sealed at the trigger only (phase 1).',
       corrupt: 'The store failed verification.',
     }[d.outcome];
     if (outcome) parts.push(outcome);
@@ -85,8 +95,11 @@ export class Shelf {
   render() {
     this.summary();
     const recs = this.records;
-    $('shelf-empty').hidden = !!recs.length || !this.data?.ok;
     const items = [];
+    if (!recs.length && this.data?.ok) {
+      items.push(h('li', { class: 'ghost' }, h('i', { 'aria-hidden': 'true' }),
+        h('p', { text: 'No crashes recorded yet. Your first sealed record lands here: run a frontal or rear-end crash.' })));
+    }
     recs.forEach((r, i) => {
       const prev = recs[i - 1];
       const linked = i === 0 ? r.prev_hash === ZERO || !r.prev_hash : prev && prev.hash === r.prev_hash;
@@ -94,7 +107,7 @@ export class Shelf {
       items.push(this.block(r));
     });
     this.list.replaceChildren(...items);
-    if (!this.shown && recs.length) {            // open on the newest end of the shelf
+    if ((!this.shown || this.landing) && recs.length) {   // open on (and land at) the newest end of the shelf
       this.shown = true;
       this.list.parentElement.scrollLeft = this.list.parentElement.scrollWidth;
     }
@@ -117,24 +130,25 @@ export class Shelf {
 
   block(r) {
     const cv = h('canvas', { width: BLOCK.w, height: BLOCK.h });
-    const dv = r.max_dv_kmh != null ? `${Math.abs(r.max_dv_kmh).toFixed(1)} km/h delta-V` : '';
     const erased = isErased(r);
-    const flags = erased ? 'Erased' : r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
+    const dv = !erased && r.max_dv_kmh != null ? `${Math.abs(r.max_dv_kmh).toFixed(1)} km/h delta-V` : '';
+    const flags = erased ? 'Erased; the chain still holds' : r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
     const phase = phaseLabel(r);
-    const title = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
-    const label = erased
-      ? `${title}. Erased. The vehicle data was removed and the hash chain was kept.`
-      : `${title}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
+    const title = `Record ${r.seq}`;
+    // the 100 ms deadline is the phase-1 seal's; an old single-file record carries it itself
+    const onTime = r.ok && r.phase !== 'full' ? this.verdict(r.seq) : null;
     const key = recordKey(r);
+    const label = `${title}${phase ? ', ' + phase : ''}. ${erased ? 'Erased. The vehicle data was removed and the hash chain was kept.' : r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${erased ? '' : flags || ''} ${onTime || ''}`;
     const b = h('button', {
       type: 'button', class: `block${this.landing === key ? ' landing' : ''}`, 'data-seq': r.seq,
       'data-file': key, 'data-phase': r.phase || '',
       'aria-pressed': String(this.selected === key), 'aria-label': label,
       onclick: () => this.select(key, true),
     }, cv, h('span', { class: 'cap' },
-      h('b', { text: title }),
-      erased ? h('span', { text: 'Erased' }) : r.ok ? h('span', { text: dv }) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
-      erased || !r.ok ? null : h('span', { style: 'display:block', text: flags })));
+      h('b', {}, title, phase ? h('small', { class: 'phase', text: ` ${phase === 'phase 1' ? 'at the trigger' : 'full record'}` }) : null),
+      r.ok || erased ? (dv ? h('span', { text: dv }) : null) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
+      r.ok || erased ? h('span', { style: 'display:block', text: flags }) : null,
+      onTime ? h('span', { class: 'on-time', text: onTime }) : null));
     const paint = () => renderBlock(cv, r, thumbFor(r, paint) || null);
     paint();
     return h('li', {}, b);
@@ -148,12 +162,13 @@ export class Shelf {
     this.onSelect?.(r, user);
   }
 
-  /** Where the newest block will sit (for the drop). */
+  /** The block a crash lands on: its phase-2 file when there is one. */
   blockEl(seq) {
     const blocks = [...this.list.querySelectorAll(`.block[data-seq="${seq}"]`)];
     return blocks.find((b) => b.dataset.phase === 'full') || blocks[blocks.length - 1] || null;
   }
 
+  /** Where the newest block will sit (for the drop). */
   slot(seq) {
     const b = this.blockEl(seq)?.querySelector('canvas');
     if (!b) return null;
@@ -163,11 +178,12 @@ export class Shelf {
         const r = b.getBoundingClientRect();
         return { left: r.left + 3, top: r.top + 3, width: BLOCK.w - 6, height: BLOCK.body - 4 };
       },
+      viewWidth: () => sc.getBoundingClientRect().right,
       scrollIn: () => {
         sc.scrollLeft = sc.scrollWidth;
         const r = b.getBoundingClientRect();
-        if (r.bottom > innerHeight - 24 || r.top < 0) {
-          b.closest('.shelf-wrap').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+        if (r.bottom > innerHeight - 8 || r.top < 0) {
+          window.scrollBy({ top: r.bottom - innerHeight + 24, behavior: reducedMotion() ? 'auto' : 'smooth' });
         }
       },
     };
@@ -187,7 +203,7 @@ export class Shelf {
 /* ------------------------------------------------------------------ */
 /* investigation                                                       */
 /* ------------------------------------------------------------------ */
-const okIcon = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#2E7D4F"/><path d="M5 9.3l2.6 2.6L13 6.5" fill="none" stroke="#fff" stroke-width="2"/></svg>';
+const okIcon = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#2A7347"/><path d="M5 9.3l2.6 2.6L13 6.5" fill="none" stroke="#fff" stroke-width="2"/></svg>';
 const badIcon = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#B3261E"/><path d="M6 6l6 6M12 6l-6 6" stroke="#fff" stroke-width="2"/></svg>';
 
 export class Investigation {
@@ -196,10 +212,11 @@ export class Investigation {
     this.speed = mk('pre-speed', {
       title: 'Speed, km/h', name: 'Speed', color: '#2F5BD3', fmt: (v) => `${v.toFixed(1)} km/h`,
       y: (ys) => [0, Math.max(40, Math.ceil(Math.max(...ys, 1) / 20) * 20)], showX: false,
-      vlines: [{ x: 0, label: 'Time zero' }],
+      vlines: [{ x: 0, label: 'Time zero' }], labelAt: 0, tailAfter: 0,
     });
     this.steer = mk('pre-steer', {
-      title: 'Steering, degrees left', name: 'Steering', color: '#1F9E89', fmt: (v) => `${minus(v.toFixed(1))}°`,
+      title: 'Steering, degrees left', name: 'Steering', color: '#1A8C78', fmt: (v) => `${minus(v.toFixed(1))}°`,
+      labelAt: 0, tailAfter: 0, xTicksNarrow: [[-4, '−4 s'], [-2, '−2'], [0, '0']],
       y: (ys) => { const m = Math.max(5, Math.ceil(Math.max(...ys.map(Math.abs), 1) / 5) * 5); return [Math.min(0, -m * 0.2), m]; },
       xTicks: [[-5, '−5 s'], [-4, '−4'], [-3, '−3'], [-2, '−2'], [-1, '−1'], [0, '0']],
       vlines: [{ x: 0 }],
@@ -207,12 +224,13 @@ export class Investigation {
     this.slow = mk('pre10-speed', {
       title: 'Speed, km/h', name: 'Speed', color: '#2F5BD3', fmt: (v) => `${v.toFixed(1)} km/h`,
       y: (ys) => [0, Math.max(40, Math.ceil(Math.max(...ys, 1) / 20) * 20)],
-      vlines: [{ x: 0, label: 'Time zero' }],
+      vlines: [{ x: 0, label: 'Time zero' }], labelAt: 0,
     });
     this.dv = mk('dv', {
       title: 'Delta-V, km/h (negative means slowing)', name: 'Delta-V', color: '#B8650F', fmt: (v) => `${minus(v.toFixed(1))} km/h`,
       y: (ys) => [Math.min(-30, Math.floor((Math.min(...ys) - 4) / 10) * 10), 2],
       xTicks: [[0, '0 ms'], [50, '50'], [100, '100'], [150, '150'], [200, '200'], [250, '250 ms']],
+      xTicksNarrow: [[0, '0 ms'], [100, '100'], [200, '200 ms']],
       refs: [{ y: -8, label: 'Trigger, 8 km/h' }, { y: -25, label: 'Lock, 25 km/h' }],
     });
     this.preGroup = new ChartGroup([this.speed, this.steer], { fmtX: (x) => `${x <= 0 ? minus(x.toFixed(2)) : '+' + x.toFixed(2)} s from time zero` });
@@ -221,17 +239,21 @@ export class Investigation {
     window.addEventListener('resize', () => { if (this.rec) { this.preGroup.draw(); this.slowGroup.draw(); this.dvGroup.draw(); } });
   }
 
-  show(r) {
+  show(r, sealed) {
     this.rec = r;
     $('inv').hidden = false;
     const phase = phaseLabel(r);
     $('inv-title').textContent = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
     const v = $('inv-verdict');
-    v.className = `verdict ${r.ok ? 'ok' : 'bad'}`;
     const erased = isErased(r);
+    v.className = `verdict ${erased || r.ok ? 'ok' : 'bad'}`;
     v.innerHTML = erased || r.ok ? okIcon : badIcon;
     v.append(erased ? 'Erased. Vehicle data removed; hash chain kept.'
       : r.ok ? 'Signature and hash chain verified' : `Failed verification: ${r.status}`);
+    const sl = $('inv-sealed');
+    if (sealed && r.phase === 'full') sealed = `Phase 1 ${sealed.charAt(0).toLowerCase()}${sealed.slice(1)}`;  // the deadline is the phase-1 seal's
+    sl.hidden = !sealed;
+    sl.textContent = sealed || '';
     this.facts(r);
     this.charts(r);
   }
@@ -242,7 +264,7 @@ export class Investigation {
     const add = (k, val, cls) => rows.push(h('div', {}, h('dt', { text: k }), h('dd', { class: cls || '', text: val })));
     if (r.pre && r.pre.n && !isErased(r)) {
       const p = r.pre, z = zeroIndex(r);
-      add('Speed at time zero', `${p.speed_kmh[z].toFixed(1)} km/h`);
+      add('Speed at impact (time zero)', `${p.speed_kmh[z].toFixed(1)} km/h`);
       add('Largest change in speed', `${minus(r.max_dv_kmh.toFixed(1))} km/h at ${r.max_dv_time_ms} ms`);
       let b = z;
       if (p.brake_on[z]) { while (b > 0 && p.brake_on[b - 1]) b--; }
@@ -251,13 +273,14 @@ export class Investigation {
       add('Steering at time zero', `${minus(p.steering_deg[z].toFixed(1))}° ${p.steering_deg[z] > 0.4 ? 'left' : p.steering_deg[z] < -0.4 ? 'right' : ''}`.trim());
       add('Driver belt', p.belt_driver[z] ? 'Buckled' : 'Unbuckled');
     }
+    if (r.phase) add('Sealed', r.phase === 'pre' ? 'At the trigger (phase 1)' : 'After the 250 ms pulse (phase 2)');
     const slowN = isErased(r) ? 0 : r.pre10 && r.pre10.n;
     add('10 Hz window', isErased(r) ? 'Erased' : slowN ? `${slowN} samples` : 'Not in this record');
     add('Airbag', r.airbag ? 'Deployed' : 'Not deployed');
     add('Record lock', r.locked ? 'Locked, can’t be overwritten' : 'Not locked');
     add('Ignition cycle', String(r.ignition_cycle ?? ''));
     add('Hash', groupHex(r.hash), 'small');
-    add('Previous hash', r.prev_hash === ZERO ? 'Start of chain' : groupHex(r.prev_hash), 'small');
+    add(r.phase === 'full' ? 'Previous hash (phase 1)' : 'Previous record hash', !r.prev_hash || r.prev_hash === ZERO ? 'Start of chain' : groupHex(r.prev_hash), 'small');
     if (r.signer) add('Signed by key', groupHex(r.signer, 12), 'small');
     dl.replaceChildren(...rows);
   }
@@ -278,10 +301,14 @@ export class Investigation {
         return [p.brake_on[i] ? 'Brake on' : 'Brake off'];
       };
       const rows = [];
-      for (let t = -5; t <= 0.0001; t += 0.5) {
+      // every 0.5 s, then every 0.1 s over the last 1.5 s where braking and steering change
+      const at = [];
+      for (let k = -50; k <= -15; k += 5) at.push(k / 10);
+      for (let k = -14; k <= 0; k++) at.push(k / 10);
+      for (const t of at) {
         const i = this.speed.nearest(t);
         if (Math.abs(xs[i] - t) > 0.02) continue;
-        rows.push([minus(t.toFixed(1)), p.speed_kmh[i].toFixed(1), minus(p.steering_deg[i].toFixed(1)), p.brake_on[i] ? 'On' : 'Off', p.abs_active[i] ? 'On' : 'Off', p.belt_driver[i] ? 'Buckled' : 'Unbuckled']);
+          rows.push([minus(t.toFixed(1)), p.speed_kmh[i].toFixed(1), minus(p.steering_deg[i].toFixed(1)), p.brake_on[i] ? 'On' : 'Off', p.abs_active[i] ? 'On' : 'Off', p.belt_driver[i] ? 'Buckled' : 'Unbuckled']);
       }
       fillTable($('pre-table'), ['Seconds from time zero', 'Speed, km/h', 'Steering, °', 'Brake', 'ABS', 'Belt'], rows);
     }

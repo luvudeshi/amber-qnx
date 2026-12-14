@@ -10,17 +10,30 @@ export class Report {
     this.btn = $('ai-run');
     this.out = $('ai-out');
     this.btn.addEventListener('click', () => this.run());
+    this.runs = new Map();                 // key -> status line of a reconstruction in progress
   }
 
+  /** Is a reconstruction running? (Records reloading must not throw it away.) */
+  busy() { return this.runs.size > 0; }
+
   show(rec) {
+    const key = `${rec.seq}:${rec.hash}`;
     this.rec = rec;
     clearInterval(this.timer);
-    const hit = cache.get(`${rec.seq}:${rec.hash}`);
+    if (this.runs.has(key)) {                    // still being read: show its progress line
+      const run = this.runs.get(key);
+      this.btn.disabled = true;
+      this.out.replaceChildren(run.status);
+      run.tick();
+      this.timer = setInterval(run.tick, 1000);
+      return;
+    }
+    const hit = cache.get(key);
     this.btn.disabled = false;
     this.btn.textContent = hit ? 'Reconstruct again' : 'Reconstruct with AI';
     if (!rec.ok) {
       this.btn.disabled = true;
-      this.out.replaceChildren(h('p', { class: 'ai-status bad', text: `Record ${rec.seq} failed verification (${rec.status}), so it can't be reconstructed. Its contents can't be trusted.` }));
+      this.out.replaceChildren(h('p', { class: 'ai-status bad', text: `Record ${rec.seq} failed verification (${rec.status}), so it can’t be reconstructed. Its contents can’t be trusted.` }));
       return;
     }
     if (hit) this.render(hit);
@@ -39,18 +52,22 @@ export class Report {
       status.textContent = `Reading record ${rec.seq} with qwen2.5:3b on this computer. This usually takes 5 to 30 seconds (${s} s so far).`;
     };
     tick();
+    this.runs.set(key, { status, tick });
+    clearInterval(this.timer);
     this.timer = setInterval(tick, 1000);
     this.out.replaceChildren(status);
     let rep;
     try {
       rep = await (await fetch(`/api/report?seq=${rec.seq}`)).json();
     } catch (e) {
-      rep = { ok: false, error: `the dashboard server didn't answer (${e.message})` };
+      rep = { ok: false, error: `the dashboard server didn’t answer (${e.message})` };
     }
+    this.runs.delete(key);
+    if (rep.ok && !rep.refused) cache.set(key, rep);   // kept even if the user moved on
+    if (!this.rec || `${this.rec.seq}:${this.rec.hash}` !== key) return;
     clearInterval(this.timer);
-    if (this.rec !== rec) return;              // the user moved on
     this.btn.disabled = false;
-    if (rep.ok && !rep.refused) { cache.set(key, rep); this.btn.textContent = 'Reconstruct again'; }
+    if (rep.ok && !rep.refused) this.btn.textContent = 'Reconstruct again';
     this.render(rep);
   }
 
@@ -61,7 +78,7 @@ export class Report {
       return;
     }
     if (rep.refused) {
-      this.out.replaceChildren(h('p', { class: 'ai-status bad', text: `Record ${rep.record.seq} failed verification (${rep.record.status}), so no reconstruction was written. Its contents can't be trusted.` }));
+      this.out.replaceChildren(h('p', { class: 'ai-status bad', text: `Record ${rep.record.seq} failed verification (${rep.record.status}), so no reconstruction was written. Its contents can’t be trusted.` }));
       return;
     }
     const facts = new Map(rep.facts.map((f) => [f.id, f]));

@@ -2,11 +2,14 @@
 
 The dashboard uses Barlow (text) and Barlow Condensed (numerals and headings),
 both by Jeremy Tribby, licensed under the SIL Open Font License 1.1. They are
-served from this folder so the dashboard needs no network at runtime. Until the
-files are here the page falls back to DIN Condensed / DIN Alternate and the
-system sans.
+served from this folder so the dashboard needs no network at runtime.
 
-Fetch them once from the Google Fonts repository:
+The server writes `/fonts.css` with a `@font-face` rule for each file it finds
+here, so nothing 404s while the files are missing. Until they are here the
+page falls back to Avenir Next / Avenir Next Condensed (macOS), then Segoe UI
+and Arial Narrow.
+
+Fetch them once from the Google Fonts repository, then commit them:
 
 ```bash
 cd host/dashboard/fonts
@@ -15,3 +18,5 @@ for f in Barlow-Regular Barlow-Medium Barlow-SemiBold; do curl -fsSLO "$base/bar
 for f in BarlowCondensed-SemiBold BarlowCondensed-Bold BarlowCondensed-ExtraBold; do curl -fsSLO "$base/barlowcondensed/$f.ttf"; done
 curl -fsSL "$base/barlow/OFL.txt" -o OFL.txt
 ```
+
+Restart nothing: reload the dashboard and the new faces are used.

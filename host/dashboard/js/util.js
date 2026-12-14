@@ -76,5 +76,6 @@ export function fitCanvas(c, maxDpr = 2) {
   return { g, w, h: hgt, dpr };
 }
 
-export const FONT_NUM = '"Barlow Condensed", "DIN Condensed", "Arial Narrow", system-ui, sans-serif';
-export const FONT_UI = '"Barlow", system-ui, -apple-system, "Helvetica Neue", sans-serif';
+/* Same stacks as style.css: Barlow when fonts/ has it, else Avenir Next (real 400-800 weights). */
+export const FONT_NUM = '"Barlow Condensed", "Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif';
+export const FONT_UI = '"Barlow", "Avenir Next", "Segoe UI", system-ui, sans-serif';
