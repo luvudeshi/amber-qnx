@@ -298,3 +298,20 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
     }
     return failures;
 }
+
+const char *edr_store_classify(const char *dir, int failures)
+{
+    static uint32_t seqs[EDR_MAX_RECORDS];
+    char path[512];
+    int n;
+
+    if (failures != 0)
+        return "corrupt";
+    n = edr_store_scan(dir, seqs, EDR_MAX_RECORDS);
+    if (n <= 0)
+        return "absent";
+    edr_store_path(dir, seqs[n - 1], EDR_PHASE_FULL, path, sizeof path);
+    if (access(path, F_OK) == 0)
+        return "full";
+    return "pre-only";
+}

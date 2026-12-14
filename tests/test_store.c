@@ -43,6 +43,7 @@ static int verify(const char *dir)
 int main(void)
 {
     char dir[256], path[512];
+    int fd;
     test_tmpdir(dir, sizeof dir, "store");
 
     CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
@@ -50,16 +51,27 @@ int main(void)
     CHECK(edr_key_load_or_create(dir, sk_again, pk_again) == 0);
     CHECK(memcmp(pk, pk_again, 32) == 0);       /* key persists */
 
+    test_tmpdir(dir, sizeof dir, "store_empty");
+    CHECK(strcmp(edr_store_classify(dir, 0), "absent") == 0);
+    snprintf(path, sizeof path, "%s/event_000001_pre.tmp", dir);
+    fd = open(path, O_WRONLY | O_CREAT, 0644);
+    CHECK(fd >= 0); if (fd >= 0) { (void)write(fd, "partial", 7); close(fd); }
+    CHECK(strcmp(edr_store_classify(dir, verify(dir)), "absent") == 0);
+
+    test_tmpdir(dir, sizeof dir, "store");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
     for (uint32_t s = 1; s <= 5; s++)
         commit(dir, s);
     CHECK(verify(dir) == 0);
+    CHECK(strcmp(edr_store_classify(dir, 0), "pre-only") == 0);
 
     uint32_t seqs[16];
     CHECK(edr_store_scan(dir, seqs, 16) == 5);
 
     /* leftover .tmp from an interrupted commit is removed, chain still OK */
     snprintf(path, sizeof path, "%s/event_000006_pre.tmp", dir);
-    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    fd = open(path, O_WRONLY | O_CREAT, 0644);
     CHECK(fd >= 0); if (fd >= 0) { (void)write(fd, "partial", 7); close(fd); }
     CHECK(edr_store_cleanup_tmp(dir) == 1);
     CHECK(access(path, F_OK) != 0);
@@ -78,6 +90,7 @@ int main(void)
         close(fd);
     }
     CHECK(verify(dir) >= 1);
+    CHECK(strcmp(edr_store_classify(dir, 1), "corrupt") == 0);
     CHECK_MSG(fails_at == 3, "first failure at %d", fails_at);
 
     /* deleting a record is detected as a gap */
@@ -98,6 +111,7 @@ int main(void)
     commit_phase(dir, 1, EDR_PHASE_PRE);
     commit_phase(dir, 1, EDR_PHASE_FULL);
     CHECK(verify(dir) == 0);
+    CHECK(strcmp(edr_store_classify(dir, 0), "full") == 0);
     edr_store_path(dir, 1, EDR_PHASE_PRE, path, sizeof path);
     CHECK(unlink(path) == 0);
     CHECK(verify(dir) >= 1);
@@ -112,5 +126,6 @@ int main(void)
         close(fd);
     }
     CHECK(verify(dir) >= 1);
+    CHECK(strcmp(edr_store_classify(dir, 1), "corrupt") == 0);
     CHECK_DONE();
 }

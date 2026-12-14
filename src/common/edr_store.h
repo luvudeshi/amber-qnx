@@ -55,4 +55,10 @@ typedef void (*edr_verify_cb)(void *ctx, uint32_t seq, const char *path,
 int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
                          edr_verify_cb cb, void *ctx);
 
+/* One token for a directory already verified. `failures` is the count from
+ * edr_store_verify_all. Returns "corrupt" when that count is non-zero,
+ * "absent" when no event file exists, "full" when the newest event has
+ * event_N_full.edr, otherwise "pre-only". */
+const char *edr_store_classify(const char *dir, int failures);
+
 #endif

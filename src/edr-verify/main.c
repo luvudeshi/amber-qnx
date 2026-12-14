@@ -8,6 +8,8 @@
  *     -j         JSON output with full record contents (for host tools)
  *
  * Exit status: 0 if every record verified, 1 otherwise.
+ * A verified directory is one of three outcomes: cleanly absent, phase-1
+ * intact, or full intact. Any torn file or broken chain is corrupt.
  * Runs at boot on the target (startup script) and on the host.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -127,11 +129,26 @@ int main(int argc, char **argv)
         printf("edr-verify: removed %d interrupted commit(s)\n", removed);
 
     int failures = edr_store_verify_all(dir, pin, cb, NULL);
+    const char *token = edr_store_classify(dir, failures);
+    const char *words = "corrupt";
+    if (strcmp(token, "absent") == 0)
+        words = "cleanly absent";
+    else if (strcmp(token, "pre-only") == 0)
+        words = "phase-1 intact";
+    else if (strcmp(token, "full") == 0)
+        words = "full intact";
 
     if (json)
-        printf("],\"failures\":%d}\n", failures);
-    else
-        printf("edr-verify: %s (%d failure%s)\n", failures ? "FAILED" : "ALL RECORDS VERIFIED",
-               failures, failures == 1 ? "" : "s");
+        printf("],\"failures\":%d,\"outcome\":\"%s\"}\n", failures, token);
+    else {
+        if (failures)
+            printf("edr-verify: FAILED (%d failure%s)\n",
+                   failures, failures == 1 ? "" : "s");
+        else if (strcmp(token, "absent") == 0)
+            printf("edr-verify: no records\n");
+        else
+            printf("edr-verify: ALL RECORDS VERIFIED\n");
+        printf("outcome: %s\n", words);
+    }
     return failures ? 1 : 0;
 }
