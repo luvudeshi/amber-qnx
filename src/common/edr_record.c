@@ -21,6 +21,8 @@ const char *edr_status_str(edr_status_t st)
     case EDR_ERASED:      return "ERASED (tombstone, chain intact)";
     case EDR_ERR_INCOMPLETE_ERASED:
         return "erased phase-1 file with no phase-2 file (an incomplete event may not be erased)";
+    case EDR_ERR_ERASED_BEFORE_FULL:
+        return "phase-1 file erased before phase 2 (an erase tombstones the phase-2 file first)";
     }
     return "unknown";
 }

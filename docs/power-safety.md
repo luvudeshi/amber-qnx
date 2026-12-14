@@ -74,9 +74,9 @@ It then classifies the directory (`-j` gives the token in `outcome`):
 | `full` | full intact | Everything verifies; the newest event has its phase-2 file |
 | `corrupt` | corrupt | Any torn file, wrong size, bad hash, bad signature, wrong key, gap or broken link |
 
-An erased event (a tombstone, see [security.md](security.md#erase-by-tombstone)) still verifies, because its header, its signature and its place in the chain are kept. A phase-1 tombstone with no phase-2 file does not: an approved erase never leaves one.
+An erased event (a tombstone, see [security.md](security.md#erase-by-tombstone)) still verifies, because its header, its signature and its place in the chain are kept. A phase-1 tombstone with no phase-2 file does not, and neither does a phase-1 tombstone next to a phase-2 file that is not a tombstone: an approved erase tombstones phase 2 first, so it never leaves either.
 
-The record format changed to version 3 after the campaigns below (the tombstone now binds the flags). The published campaigns ran on version 2 records, and the evidence disk is provisioned afresh for version 3.
+The record format changed to version 3 during the campaigns below (the tombstone now binds the flags). The first three campaigns (90 cuts) ran on version 2 records. `plug-pull-20-v3` (20 cuts) ran on version 3 records, after the evidence disk was provisioned afresh.
 
 ## Why a raw `sync=mandatory` qnx6 disk for `/data/edr`
 

@@ -59,7 +59,7 @@ ISO 26262-6 (software architecture) and Part 9 (dependent failures) ask that a l
 
 ## Residual risks
 
-- **A tombstone needs no key.** Record format 3 binds a tombstone's flags, so a locked record cannot be turned into one, and edr-mgr refuses to erase an incomplete event; but a writer of the store can still tombstone an unlocked record without edr-mgr, and the tombstone does not say who erased it.
+- **A tombstone needs no key.** Record format 3 binds a tombstone's flags, so a locked record cannot be turned into one, the store check fails a phase-1 tombstone unless phase 2 was tombstoned first (so the unlocked phase-1 file of a locked event cannot be erased either), and edr-mgr refuses to erase an incomplete event; but a writer of the store can still tombstone an unlocked record without edr-mgr, and the tombstone does not say who erased it.
 - **The signing key sits on the store.** On the open image whoever gets uid `edr`, root or the disk can re-sign the chain. The hardened image pins the public key in its signed `/system`, so a replaced key fails, but a stolen private key still signs records that pass. A production system would keep the private key in hardware.
 - **A cut-off tail is not detected.** Deleting the newest event looks like a power cut; catching it needs a counter kept outside the store.
 - **Open-mode secpol on the open image.** Platform and login types are unrestricted there; POSIX groups on `/dev/edr` are the second gate. The hardened image runs secure mode with a platform policy learned from the demo paths, so a path that was not exercised may be refused, and the IFS it starts from is not verified (no secure boot in QEMU). [security.md](security.md#hardened-profile).

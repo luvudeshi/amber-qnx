@@ -539,6 +539,20 @@ int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub
     return 0;
 }
 
+/* 1 when event seq's phase-2 file starts with the tombstone magic. */
+static int full_is_tombstone(const char *dir, uint32_t seq)
+{
+    char path[512];
+    uint8_t magic[8];
+    edr_store_path(dir, seq, EDR_PHASE_FULL, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, magic, sizeof magic);
+    close(fd);
+    return n == (ssize_t)sizeof magic && memcmp(magic, EDR_TOMB_MAGIC, 8) == 0;
+}
+
 int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
                          edr_verify_cb cb, void *ctx)
 {
@@ -587,6 +601,12 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
              * edr-mgr's back (or a phase-2 file deleted afterwards) */
             if (st == EDR_ERASED && !have_full)
                 st = EDR_ERR_INCOMPLETE_ERASED;
+            /* for the same reason a phase-1 tombstone next to a live phase-2
+             * file was not made by an approved erase: phase 1 is sealed
+             * before the lock decision, so it may be the unlocked half of a
+             * locked event */
+            if (st == EDR_ERASED && have_full && !full_is_tombstone(dir, seqs[i]))
+                st = EDR_ERR_ERASED_BEFORE_FULL;
             if (!EDR_STATUS_GOOD(st))
                 failures++;
             if (cb)

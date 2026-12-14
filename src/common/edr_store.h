@@ -90,8 +90,9 @@ int edr_pubkey_load(const char *file, uint8_t public_key[32]);
  * when it exists, otherwise to pre. A missing event number is a gap. A pre-only
  * event is success (phase 1 intact). A valid tombstone (EDR_ERASED, an
  * approved erase) is not a failure, except a phase-1 tombstone with no
- * phase-2 file (EDR_ERR_INCOMPLETE_ERASED): an approved erase never leaves
- * one. Calls cb for each file. Returns the
+ * phase-2 file (EDR_ERR_INCOMPLETE_ERASED) or next to a phase-2 file that is
+ * not a tombstone (EDR_ERR_ERASED_BEFORE_FULL): an approved erase never leaves
+ * either. Calls cb for each file. Returns the
  * number of failures (0 = everything verified). */
 typedef void (*edr_verify_cb)(void *ctx, uint32_t seq, const char *path,
                               const edr_record_t *r, edr_status_t st);

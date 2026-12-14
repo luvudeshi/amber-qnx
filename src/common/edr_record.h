@@ -93,6 +93,9 @@ typedef enum {
     EDR_ERR_INCOMPLETE_ERASED, /* store check: a phase-1 tombstone with no
                                   phase-2 file (an incomplete event may
                                   not be erased)                      */
+    EDR_ERR_ERASED_BEFORE_FULL, /* store check: a phase-1 tombstone while
+                                   the phase-2 file is not one (an erase
+                                   tombstones phase 2 first)          */
 } edr_status_t;
 
 /* A good record or a valid tombstone: the chain continues through it. */

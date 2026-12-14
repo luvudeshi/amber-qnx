@@ -173,6 +173,40 @@ static void test_incomplete_erased(void)
     CHECK_MSG(fails_at == 2, "incomplete erase reported at %d", fails_at);
 }
 
+/* Phase 1 is sealed before the lock decision, so it carries no LOCKED flag.
+ * Tombstoning only the phase-1 file of a locked event (no key is needed) must
+ * not pass: an approved erase tombstones phase 2 first. */
+static void test_erased_before_full(void)
+{
+    char dir[256], path[512];
+    test_tmpdir(dir, sizeof dir, "store_erase_order");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    commit_phase(dir, 1, EDR_PHASE_PRE);
+    edr_record_init(&r, 1, prev);
+    r.flags = EDR_FLAG_FULL | EDR_FLAG_LOCKED | EDR_FLAG_AIRBAG;
+    r.n_pre = 1;
+    r.n_dv = EDR_DV_POINTS;
+    r.dv_kmh[12] = -38.0f;
+    r.max_dv_kmh = -38.0f;
+    edr_record_seal(&r, sk, pk);
+    CHECK(edr_store_commit(dir, &r) == 0);
+    memcpy(prev, r.hash, 32);
+    commit_phase(dir, 2, EDR_PHASE_PRE);
+    CHECK(verify(dir) == 0);
+    CHECK(edr_store_tombstone(dir, 1, pk) == -EPERM);
+
+    edr_store_path(dir, 1, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &r) == EDR_OK);
+    CHECK((r.flags & EDR_FLAG_LOCKED) == 0);
+    edr_record_tombstone(&r);
+    CHECK(edr_record_check(&r, pk) == EDR_ERASED);   /* valid on its own */
+    overwrite(path, &r);
+    CHECK(verify(dir) >= 1);
+    CHECK_MSG(fails_at == 1, "phase 1 erased before phase 2 reported at %d", fails_at);
+    CHECK(edr_store_tombstone(dir, 1, pk) == -EPERM); /* still locked */
+}
+
 /* .key and pubkey survive a power cut at any point. */
 static void test_key_files(void)
 {
@@ -397,6 +431,7 @@ int main(void)
 
     test_forged_tombstone();
     test_incomplete_erased();
+    test_erased_before_full();
     test_key_files();
     CHECK_DONE();
 }
