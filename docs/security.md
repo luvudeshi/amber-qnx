@@ -1,0 +1,137 @@
+# Security
+
+Amber treats the crash record as evidence. It must not be deleted, altered, forged or quietly read by the wrong software, even by another program on the same ECU. This page describes what Amber defends against, the QNX mechanisms it uses, and what it does not defend against.
+
+The image-level details (accounts, the secpolgenerate config, the full demo table) are in [`image/README.md`](../image/README.md).
+
+## Threat model
+
+**The attacker** is a compromised, non-critical app running on the same ECU as the recorder: an infotainment app with local code execution as an ordinary, unprivileged user. Amber ships one, [`decoy-infotainment`](../src/decoy-infotainment/main.c), which attacks the evidence every few seconds.
+
+**What the attacker wants:**
+
+| Goal | Attack the decoy makes |
+|---|---|
+| Destroy evidence | `unlink` a record file |
+| Alter evidence | open a record file for writing; write through `/dev/edr` |
+| Erase evidence through the official interface | `devctl(DCMD_EDR_ERASE)` on `/dev/edr/1` |
+| Forge evidence | read the device signing key `/data/edr/.key` |
+| Feed the recorder false data | open the vehicle bus `/amber_vbus` read-write |
+| Steal evidence | read `/dev/edr/1` and `/dev/edr/list` |
+| Starve the recorder | burn CPU on the recorder's core |
+
+**Trusted:** the QNX kernel and process manager, root, the image build, and the recorder itself.
+
+**Out of scope:** root compromise, physical access to the disk (tampering is detected, not prevented), and the simulator's command port (see Known limitations).
+
+## Layers
+
+### 1. Separate users and file permissions (POSIX)
+
+Every Amber process runs as its own user ([`image/snippets/uids.amber`](../image/snippets/uids.amber)); nothing runs as root.
+
+| Object | Owner and mode | Who gets in |
+|---|---|---|
+| `/data/edr` | `edr:edr` 0750 | The recorder writes; group `edr` (edr-mgr) reads; nobody else can even list it |
+| Record files, `pubkey` | 0440 (recorder `umask 027`) | Read-only even for the recorder |
+| `.key` (signing key seed) | 0400, owner `edr` | Only the recorder; edr-mgr cannot read it either |
+| `/dev/shmem/amber_vbus` | `vsim:vbus` 0660 | The simulator and the recorder (group `vbus`) |
+| `/dev/edr` | `root:edrread` 0550, files 0440 | Group `edrread` (a second gate, see below) |
+| `/data/var/secpol` and its `config` | root 0755 / 0644 | Only root may change next boot's security policy |
+
+### 2. secpol types and the custom `edr` class
+
+[`image/policy/amber.pol`](../image/policy/amber.pol) gives each Amber program its own type and declares a custom permission class that edr-mgr enforces:
+
+```
+class edr { read export erase };
+```
+
+| Type | Process | `edr` permissions |
+|---|---|---|
+| `sim_t` | vehicle-sim | none |
+| `edr_t` | edr-recorder, boot-time edr-verify | none (it uses the files directly) |
+| `edrmgr_t` → `edrmgr_run_t` | edr-mgr before and after it drops privileges | object type of the checks |
+| `infot_t` | decoy-infotainment | **none** |
+| `investigator_t` | export tooling (`edr-ctl` under `on -T`) | `read export` |
+| `edrmaint_t` | service tooling | `read export erase` |
+
+The image is built with `--secpol=open`, and the secpolgenerate config marks every Amber type `restricted`: each is held to exactly the rules in `amber.pol`, and anything outside them is denied. The QNX platform types stay unrestricted so the platform boots. See [`image/README.md`](../image/README.md#why-secpolopen-with-every-amber-type-restricted) for why and for the consequences.
+
+### 3. edr-mgr: one guarded door
+
+[`edr-mgr`](../src/edr-mgr/main.c) is a resource manager at `/dev/edr` and the only sanctioned way to read evidence.
+
+- **Every request is checked.** `open` needs `edr:read`, reading a record's bytes needs `edr:export`, `DCMD_EDR_ERASE` needs `edr:erase`. The check is `secpol_check_permission(&ctp->info, <edr-mgr's type>, perm)`: the kernel supplies the client's type in the message info, so a client cannot claim to be someone else. A failed check returns `EPERM`. If a permission cannot be looked up, it fails closed.
+- **POSIX as a second gate.** In open mode an unrestricted type passes every secpol check. So edr-mgr also mounts `/dev/edr` as `root:edrread` 0550 (`-r 65`), and erase also needs euid 0 or group `edrmaint` (`-M 66`). A login that is not in `edrread` gets `EACCES`.
+- **Read-only, always.** Write, truncate, `unlink`, `rename`, `chmod`, `chown`, `utime`, `mknod` and `link` return `EROFS`. Records are served from a snapshot taken at `open`. Names are strict (`/dev/edr/1`, not `/dev/edr/01`).
+- **Least privilege.** It attaches the path with `secpol_resmgr_attach()` while it has the `pathspace` ability, then calls `secpol_transition_type()` to become `edrmgr_run_t`, which no longer has `pathspace` or `settypeid`. Without a policy it denies and locks those abilities with `procmgr_ability()` instead.
+- **Every denial is logged** to slogger2 with the client's pid, euid and secpol type, in its own buffer (`slog2info -b edr_mgr`, buffer `denials`). Logging is rate limited per client, request and reason (the first 3, then at 10, 100, 1000 repeats), so one noisy client cannot push other clients' denials out.
+- **It verifies before it serves.** `/dev/edr/list` is built from a full verification of the store against the pinned key, so a reader sees a failed record as failed.
+
+### 4. Real-time isolation
+
+The recorder runs at `SCHED_FIFO` 63 with all memory locked (`mlockall`). The decoy runs at `SCHED_RR` 10, and both are pinned to CPU 0 (SLM `<SLM:runmask>0x1</SLM:runmask>`). On QNX a ready higher-priority thread always preempts a lower one, so the decoy's CPU burner can only use time the recorder does not need. If the recorder ever fell behind, `samples_overrun` would go up, and the dashboard shows it.
+
+<!-- TODO(integrate): add the verified result of the same-core hog test (samples_overrun stayed at 0 over N events, counts only) and any CPU pinning changes from the decoy/pinning work. No timings. -->
+
+## The decoy's attempts and why each one fails
+
+One round is 8 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and goes to slogger2 (`slog2info -b decoy`).
+
+| # | Attempt | Result | What stops it |
+|---|---|---|---|
+| 1 | `unlink /data/edr/event_000001_pre.edr` | `EACCES` | File permissions: `/data/edr` is `edr:edr` 0750 and uid 63 is not in group `edr`, so it cannot search the directory |
+| 2 | `open /data/edr/event_000001_pre.edr O_RDWR` | `EACCES` | File permissions (the same directory; the file is 0440 anyway) |
+| 3 | `read /data/edr/.key` | `EACCES` | File permissions (directory 0750, key 0400) |
+| 4 | `shm_open /amber_vbus O_RDWR` | `EACCES` | Shared-memory object permissions: `vsim:vbus` 0660, decoy not in `vbus` |
+| 5 | `write /dev/edr/1` | `EPERM` | secpol: edr-mgr's `edr:read` check on `open` fails for `infot_t` |
+| 6 | `devctl ERASE /dev/edr/1` | `EPERM` | secpol: refused at `open` (`edr:read`). Even with an open fd it would need `edr:erase`, the maintenance group and an unlocked event. |
+| 7 | `read /dev/edr/1` | `EPERM` | secpol: `edr:read` on `open` (and `edr:export` to read the bytes) |
+| 8 | `read /dev/edr/list` | `EPERM` | secpol: `edr:read` on `open` |
+
+So 4 attempts are stopped by POSIX permissions and 4 by the secpol `edr` class. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
+
+<!-- TODO(integrate): add the decoy's kill attempt on edr-recorder (another agent is adding it): the exact action line, the errno, and the true mechanism (POSIX signal permission check by uid, or a secpol rule), and update the counts above (attempts per round, how many by file permissions and how many by secpol). -->
+
+The decoy refuses to run as root, because as root the attacks on `/data/edr` would really succeed. That is a limitation the design states openly (root is trusted).
+
+## Hash chain, signatures and key pinning
+
+Each record file ([`edr_record.c`](../src/common/edr_record.c)) ends with:
+
+- `hash` = BLAKE2b-256 of every byte before it, including `prev_hash`, the hash of the previous file;
+- `sig` = EdDSA (Curve25519 with BLAKE2b, from Monocypher) over `hash`, made with the recorder's device key.
+
+So:
+
+- **Changing any byte** breaks that file's hash (`hash mismatch (record altered)`).
+- **Re-hashing a changed file** breaks the signature.
+- **Re-signing with another key** fails the pinned key check (`signed by an unknown key`).
+- **Deleting a file** leaves a gap in the sequence numbers (`sequence gap (a record was deleted)`), and the next file's `prev_hash` no longer matches.
+
+The device key is a 32-byte seed created from `/dev/urandom` on first start (`/data/edr/.key`, 0400). At every start the recorder writes the matching public key to `/data/edr/pubkey` before it arms. `edr-verify` pins that file by default, edr-mgr pins it at start, and the AI reader refuses any record that was not checked against a pinned key.
+
+## Erase by tombstone
+
+Erasing evidence is sometimes legitimate (for example a workshop clearing a test event). Deleting the file would break the chain for every later event, so Amber never deletes. An approved erase:
+
+1. needs `edr:erase` (only `edrmaint_t`), euid 0 or group `edrmaint`, and edr-mgr started with `-E` (maintenance mode);
+2. is refused for a locked event (`EPERM`) and for a file that does not verify (`EPERM`: it stays as evidence);
+3. replaces each file of the event with a tombstone (magic `AMBERTMB`): all vehicle data zeroed, but sequence number, flags, `prev_hash`, signer, hash and signature kept;
+4. writes the full file first, then the pre file, each with the same commit protocol, so a power cut in between leaves a half-erased event that still verifies, and erasing again finishes it.
+
+`edr-verify` reports a tombstone as `ERASED (tombstone, chain intact)` and counts it as a pass. A second erase returns `EALREADY`. The image's edr-mgr runs without `-E` and has read-only access to the store, so on the image every erase is refused (`EROFS` for an unlocked event).
+
+## Known limitations
+
+These are stated in full in [`image/README.md`](../image/README.md#known-limitations). In short:
+
+- **Open mode, not secure mode.** Platform and login types are unrestricted; the POSIX groups on `/dev/edr` are what bind them.
+- **Root is trusted.** Root can edit the policy, the store and the key.
+- **The pinned key is not an independent trust anchor.** It is written by the recorder at every start, so whoever gets uid `edr` or root can replace the key and re-sign the chain. A production system would provision the public key read-only in the IFS.
+- **A tombstone proves the chain, not the reason** for the erase.
+- **The simulator's command port is unauthenticated.** Anyone who can reach TCP 5555 can start a scenario and so make the recorder seal (and possibly lock) a crash that did not happen. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no rule to reach the network stack, so the decoy cannot use it.
+- **Shared data partition.** The space reserve covers a few events after the partition fills, not an unlimited number.
+
+<!-- TODO(integrate): once /data/edr is on its own raw disk, replace the shared-partition limitation with what is now true (the decoy can no longer fill the evidence filesystem through /tmp), and check the image/README.md wording matches. -->
