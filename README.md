@@ -9,7 +9,7 @@ When a crash happens, Amber saves the 5 seconds of driving data before it, plus 
 - **Protected:** QNX security policies (secpol) guard the records.
 - **AI reconstruction:** a local AI model writes a plain-English account of the crash, and every sentence cites the recorded data it came from.
 
-> Status: in active development for the QNX Global Hackathon (Automotive & Mobility).
+> Status: in active development for the QNX Global Hackathon (Automotive & Mobility). Remaining scope is in [PLAN.md](PLAN.md).
 
 ## Repository layout
 | Path | What |
