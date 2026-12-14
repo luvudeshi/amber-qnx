@@ -101,13 +101,13 @@ The harness simulates pulling the plug in the middle of a crash:
 host/qemu/campaign.sh -n 50 --provision
 ```
 
-- `-n` is the number of runs. `--seed` makes the kill delays repeat: run *i* passes `--seed` plus *i* to `plug-pull.sh`.
-- `--provision` formats a fresh evidence disk before run 1. Without it, the campaign continues the record chain already on the disk.
+- `-n` is the number of runs. `--seed S` makes a campaign repeatable: run *i* passes `--seed` S+*i* to `plug-pull.sh`. Without it the seed comes from the clock. Either way it is written to the local `meta.json`.
+- `--provision` formats a fresh evidence disk before run 1, which deletes every record already on it. Without it, the campaign continues the record chain already on the disk.
 - `--scenario rear_end` uses the rear-end crash instead of the frontal one. `--dry-run` checks the whole pipeline without a cut.
 - Each run boots fresh, waits until the recorder is armed, starts the crash, lets `plug-pull.sh` cut the power, boots again, copies `/data/edr` out over ssh, and scores the copy with `score.py`.
 - The chain grows across runs, so a run whose new record left nothing on the disk would look like the previous run's record to `score.py`. The driver reads the newest seq on the disk before each crash. If no file of the new seq survived, it scores the run as absent, unless `score.py` finds the chain corrupt.
 - A boot that hangs is tried once more, then counted as a harness error, never as a verdict. A disk that will not mount after a cut counts as corrupt and stops the campaign.
-- Results go to `build/plug-pull/<stamp>/` (or `--out`). The published scorecards are in `docs/evidence/plug-pull-*/`: `summary.txt`, `verdicts.txt`, `runs.csv` and `meta.json`. The published copies leave out each run's kill delay and the campaign's clock times; the seed reproduces the delays. The local results also hold `commit.log`, which records commit durations, so they stay unpublished.
+- Results go to `build/plug-pull/<stamp>/` (or `--out`). The published scorecards are in `docs/evidence/plug-pull-*/`: `summary.txt`, `verdicts.txt`, `runs.csv` and `meta.json`. The published copies leave out each run's kill delay, the campaign seed (which would give the delays back) and the campaign's clock times. The local results keep them, and they also hold `commit.log`, which records commit durations, so they stay unpublished.
 
 ## Results
 
@@ -123,8 +123,10 @@ All three campaigns ran on the raw `sync=mandatory` disk with a frontal crash. T
 - Each record was either whole or not there at all. No run ended with a torn or rejected file.
 - **Phase-1 none** in the first two campaigns does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, and the recorder then appended to it without an `fsync`, so a cut could take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`). The recorder now syncs the line, and in the third campaign every run's phase-1 verdict reached the disk.
 - No run came out cleanly absent: in every run the phase-1 file was already on the disk when the power went. These campaigns therefore do not exercise a cut inside the phase-1 commit. That branch (a leftover `.tmp` is removed and the store classifies as absent) is covered by the host tests in `tests/test_store.c`, not on the target.
+- In 3 of the 90 runs (all in the 50-run campaign) the cut landed inside the phase-2 commit: the boot check printed `removed 1 interrupted commit(s)`, deleted the half-written `.tmp`, and the event scored phase-1 intact. In the other 87 runs the cut came between the two commits or after both, and the boot check had nothing to remove.
 
 ## Limits
 
 - QEMU's `kill -9` models a clean loss of power to the whole machine. It does not model a disk that lies about flushing, brown-outs or torn sectors inside the drive.
+- The QEMU drive has no volatile write cache (`cache=directsync`), so every write reaches the host file in order. The test exercises the guest side (buffering in the filesystem, the fs-qnx6 snapshot and the atomic rename). It cannot catch a missing device flush or writes reordered in a real disk's cache.
 - The phase-1 deadline is checked by the recorder's own clock. The record says whether each commit was on time or late; it does not prove when the bits reached the platter.

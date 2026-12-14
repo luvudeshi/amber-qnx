@@ -184,7 +184,7 @@ The power-cut test kills QEMU (`kill -9`) at a random moment between 0 and 400 m
 Run a whole campaign on the VM (fresh evidence disk, 50 cuts, results in `build/plug-pull/<stamp>/`):
 
 ```bash
-host/qemu/campaign.sh -n 50 --provision
+host/qemu/campaign.sh -n 50 --provision     # --provision deletes every record on the evidence disk
 ```
 
 Results on the raw `sync=mandatory` disk, 90 power cuts in three campaigns: 0 corrupt, 0 absent, 22 pre-only, 68 full, 0 phase-1 commits late. The newest campaign (20 runs, with the recorder that syncs `commit.log`) logged a phase-1 verdict for every run, all on time. The scorecards are in [docs/evidence/](docs/evidence/): [plug-pull-20-synced-log](docs/evidence/plug-pull-20-synced-log/), [plug-pull-50](docs/evidence/plug-pull-50/) and [plug-pull-20](docs/evidence/plug-pull-20/). The dashboard's "Power-cut test" panel shows the newest campaign in `build/plug-pull/`, or else the newest one in `docs/evidence/`.
