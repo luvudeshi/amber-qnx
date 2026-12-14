@@ -11,6 +11,7 @@
  *   - writes a cited AI reconstruction of one record with
  *     host/edr-reader (local Ollama)                     (GET /api/report?seq=N)
  *   - reads decoy tamper attempts from the target log  (GET /api/security)
+ *   - totals the newest plug-pull campaign             (GET /api/scorecard)
  *   - serves the dashboard                               (GET /)
  *     and @font-face rules for the fonts present in
  *     dashboard/fonts                                    (GET /fonts.css)
@@ -23,6 +24,9 @@
  *   AMBER_SECURITY_CMD="cmd"  shell command printing decoy log lines
  *                            (default: slog2info on the QEMU target, only when
  *                            AMBER_VERIFY is not set)
+ *   AMBER_SCORECARD=dir      plug-pull campaign to show (default: newest
+ *                            build/plug-pull/<stamp>/ with verdicts.txt, else
+ *                            newest docs/evidence/plug-pull-<N>/)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -32,6 +36,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buildScorecard } from './dashboard/js/plugpull.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.join(HERE, 'dashboard');
@@ -42,6 +47,9 @@ const VERIFY = process.env.AMBER_VERIFY || `${TARGET_SH} ssh /data/bin/edr-verif
 const READER = path.join(HERE, 'edr-reader', 'reader.mjs');
 const SECURITY_CMD = process.env.AMBER_SECURITY_CMD || null;
 const SECURITY_ON_TARGET = !process.env.AMBER_VERIFY;
+const REPO = path.resolve(HERE, '..');
+const SCORECARD_DIR = process.env.AMBER_SCORECARD || null;
+const CAMPAIGN_PY = path.join(HERE, 'plug-pull', 'campaign.py');
 
 /* ---------------- telemetry link ---------------- */
 const clients = new Set();
@@ -167,6 +175,57 @@ function readSecurity() {
   });
 }
 
+/* ---------------- plug-pull scorecard ---------------- */
+// Counts and outcomes only. runs.csv (kill delays) and the clock times in
+// meta.json are never read into the answer.
+function campaignDirs(parent, test) {
+  let names;
+  try { names = fs.readdirSync(parent, { withFileTypes: true }); } catch { return []; }
+  return names.filter((e) => e.isDirectory() && test(e.name)).map((e) => {
+    const dir = path.join(parent, e.name);
+    let mtime = 0;
+    try { mtime = fs.statSync(path.join(dir, 'verdicts.txt')).mtimeMs; } catch { return null; }
+    return { dir, name: e.name, mtime };
+  }).filter(Boolean);
+}
+function findCampaign() {
+  if (SCORECARD_DIR) return { dir: path.resolve(SCORECARD_DIR), source: 'AMBER_SCORECARD' };
+  // UTC stamps sort by name; the newest stamp wins
+  const built = campaignDirs(path.join(REPO, 'build', 'plug-pull'), () => true).sort((a, b) => b.name.localeCompare(a.name));
+  if (built.length) return { dir: built[0].dir, source: 'build' };
+  const kept = campaignDirs(path.join(REPO, 'docs', 'evidence'), (n) => /^plug-pull-/.test(n))
+    .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name, 'en', { numeric: true }));
+  if (kept.length) return { dir: kept[0].dir, source: 'evidence' };
+  return null;
+}
+const readMaybe = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+function campaignPy(file) {
+  return new Promise((resolve) => {
+    if (!fs.existsSync(CAMPAIGN_PY)) { resolve(null); return; }
+    // exits 1 when a run is corrupt: the line is still the answer
+    execFile('python3', [CAMPAIGN_PY, file], { timeout: 10000, maxBuffer: 1 << 20 }, (err, stdout) => {
+      const line = stdout.toString().trim();
+      resolve(/^runs=\d+/.test(line) ? line : null);
+    });
+  });
+}
+async function readScorecard() {
+  const found = findCampaign();
+  if (!found) return { ok: true, available: false };
+  let real = found.dir;
+  try { real = fs.realpathSync(found.dir); } catch {}
+  const campaign = path.basename(real);
+  const rel = path.relative(REPO, real);
+  const where = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : real;
+  const verdictsFile = path.join(found.dir, 'verdicts.txt');
+  const verdictsText = readMaybe(verdictsFile);
+  if (verdictsText == null) {
+    return { ok: false, available: true, campaign, error: `${where} has no readable verdicts.txt` };
+  }
+  const summaryLine = await campaignPy(verdictsFile);
+  return buildScorecard({ campaign, source: found.source, where, verdictsText, metaText: readMaybe(path.join(found.dir, 'meta.json')), summaryLine });
+}
+
 /* ---------------- fonts ---------------- */
 // Barlow / Barlow Condensed are self-hosted (no network at runtime). Only the
 // files actually in dashboard/fonts get a rule, so a checkout without them
@@ -245,6 +304,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === '/api/scorecard') {
+    let r;
+    try { r = await readScorecard(); } catch (e) { r = { ok: false, available: true, error: String(e.message || e).slice(0, 300) }; }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(r));
+    return;
+  }
+
   if (url.pathname === '/fonts.css') {
     res.writeHead(200, { 'Content-Type': 'text/css', 'Cache-Control': 'no-cache' }).end(fontsCss());
     return;
@@ -267,4 +333,5 @@ server.listen(HTTP_PORT, '127.0.0.1', () => {
   console.log(`Amber dashboard: http://127.0.0.1:${HTTP_PORT}/`);
   console.log(`records via: ${VERIFY}`);
   console.log(`tamper log via: ${SECURITY_CMD || (SECURITY_ON_TARGET ? 'slog2info on the target' : 'none (local records)')}`);
+  console.log(`power-cut scorecard: ${SCORECARD_DIR || 'newest build/plug-pull/*/ or docs/evidence/plug-pull-*/'}`);
 });

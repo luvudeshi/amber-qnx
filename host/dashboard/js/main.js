@@ -8,6 +8,7 @@ import { Shelf, Investigation, keepThumb, crashFor } from './shelf.js';
 import { pickRecord, recordKey } from './records.js';
 import { Report } from './report.js';
 import { Tamper } from './security.js';
+import { Scorecard } from './scorecard.js';
 
 const NAMES = {
   idle: 'Parked', highway: 'Highway drive', 'hard-brake': 'Emergency stop', pothole: 'Pothole',
@@ -43,6 +44,7 @@ const shelf = new Shelf({
   },
 });
 new Tamper();
+new Scorecard();
 if (reducedMotion()) document.documentElement.classList.add('reduced');
 
 /* ---------------- small helpers ---------------- */

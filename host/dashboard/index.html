@@ -153,6 +153,16 @@
     </article>
   </section>
 
+  <!-- Power-cut test: the plug-pull campaign's scorecard. Counts and outcomes only, no timings. -->
+  <section id="powercut" class="powercut" aria-labelledby="pc-h">
+    <div class="pc-head">
+      <h2 id="pc-h">Power-cut test</h2>
+      <p id="pc-state" class="pc-state" role="status" aria-live="polite"></p>
+    </div>
+    <p class="lede">A harness cuts the QNX target’s power in the middle of a crash, then checks what is left on disk with edr-verify. A record may be complete, phase 1 only, or cleanly absent. It must never be corrupt.</p>
+    <div id="pc-body" class="pc-body"><p class="pc-note">Reading the power-cut results</p></div>
+  </section>
+
   <section class="tamper" aria-labelledby="tamper-h">
     <h2 id="tamper-h">Tamper attempts</h2>
     <p class="lede">An untrusted infotainment app on the QNX target keeps trying to change or delete records. Every attempt it logs shows here, newest first.</p>

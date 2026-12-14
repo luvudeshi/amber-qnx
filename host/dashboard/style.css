@@ -129,7 +129,7 @@ h3 { font-size: 24px; }
 .hall.nosignal .lamps { visibility: hidden; }
 
 /* ---------------- the amber shelf (right under the hall) ---------------- */
-.shelf-wrap, .bench, .inv-wrap, .tamper { max-width: var(--maxw); margin: 0 auto; padding: 0 var(--gutter); }
+.shelf-wrap, .bench, .inv-wrap, .powercut, .tamper { max-width: var(--maxw); margin: 0 auto; padding: 0 var(--gutter); }
 .shelf-wrap { padding-top: 18px; }
 .shelf-head { display: flex; align-items: baseline; gap: 6px 20px; flex-wrap: wrap; }
 .shelf-head h2 { font-size: 30px; }
@@ -289,6 +289,77 @@ button.quiet:hover { background: var(--plaster); }
 .rejected li s { text-decoration-color: rgba(179, 38, 30, .6); }
 .rejected li span { display: block; color: var(--bad); font-size: 13px; font-weight: 600; }
 
+/* ---------------- power-cut test: the plug-pull scorecard ----------------
+ * Counts are the headline. Each run is a small resin cell: a full block is a
+ * complete record, a half-cast block phase 1 only, a dashed empty mould
+ * cleanly absent, and a red cell with a cross corrupt. Words always sit next
+ * to the shapes. No timings anywhere, and no plot against the kill delay. */
+.powercut { padding-top: 48px; }
+.pc-head { display: flex; align-items: baseline; gap: 6px 20px; flex-wrap: wrap; }
+.pc-state { color: var(--ink-2); display: inline-flex; align-items: center; gap: 8px; }
+.pc-state.live { color: var(--ink); font-weight: 600; }
+.pc-state i { width: 10px; height: 10px; border-radius: 50%; background: var(--resin); flex: none; align-self: flex-start; margin-top: .45em; animation: pc-pulse 1.6s ease-in-out infinite; }
+@keyframes pc-pulse { 50% { opacity: .35; } }
+.reduced .pc-state i { animation: none; }
+.pc-body { margin-top: 18px; }
+.pc-headline { font: 700 44px/1.05 var(--f-num); letter-spacing: .005em; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3em; }
+.pc-verdict { display: inline-flex; align-items: baseline; gap: 10px; }
+.pc-verdict.ok { color: var(--ok); }
+.pc-verdict.bad { color: var(--bad); }
+.pc-icon svg { width: 30px; height: 30px; display: block; transform: translateY(3px); }
+.pc-context { margin-top: 10px; display: grid; gap: 4px; max-width: 80ch; color: var(--ink-2); }
+.pc-disk b { color: var(--ink); font-weight: 600; }
+.pc-disk.caveat { color: var(--ink); border-left: 4px solid var(--ink); padding-left: 12px; margin-top: 6px; }
+.pc-split { display: grid; grid-template-columns: 3fr 2fr; gap: 24px 56px; margin-top: 26px; max-width: 1080px; }
+.pc-group h3 { font-size: 20px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); }
+.pc-counts { margin: 0; display: grid; }
+.pc-counts div { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--grid); }
+.pc-counts dt { display: flex; align-items: center; gap: 12px; }
+.pc-counts dt b { font-weight: 600; display: block; }
+.pc-counts dt small { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.35; }
+.pc-counts dd { margin: 0; font: 700 30px/1 var(--f-num); font-variant-numeric: tabular-nums; text-align: right; min-width: 2ch; }
+.pc-counts div.bad dt b, .pc-counts div.bad dd { color: var(--bad); }
+.pc-note { color: var(--ink-2); font-size: 13px; margin-top: 10px; max-width: 52ch; }
+
+/* the cells (and the matching swatches in the counts) */
+.pc-swatch, .pc-cell { display: inline-block; flex: none; box-sizing: border-box; border-radius: 3px; position: relative; }
+.pc-swatch { width: 20px; height: 27px; }
+.pc-swatch.full, .pc-cell.full { background: linear-gradient(160deg, var(--honey), var(--resin) 78%); border: 1.5px solid var(--resin-deep); }
+.pc-swatch.pre-only, .pc-cell.pre-only { background: linear-gradient(to top, var(--resin) 0 50%, var(--resin-deep) 50% calc(50% + 1.5px), transparent 0); border: 1.5px solid var(--resin-deep); }
+.pc-swatch.absent, .pc-cell.absent { border: 1.5px dashed var(--resin-deep); background: rgba(201, 112, 14, .07); }
+.pc-swatch.corrupt, .pc-cell.corrupt { background: var(--bad); border: 1.5px solid var(--bad-deep); }
+.pc-swatch.corrupt::after, .pc-cell.corrupt::after {
+  content: ""; position: absolute; inset: 4px 2px;
+  background: linear-gradient(45deg, transparent calc(50% - 1px), #fff 0 calc(50% + 1px), transparent 0),
+              linear-gradient(-45deg, transparent calc(50% - 1px), #fff 0 calc(50% + 1px), transparent 0);
+}
+.pc-swatch.planned, .pc-cell.planned { border: 1.5px dotted var(--ink-2); background: transparent; opacity: .7; }
+.pc-swatch.late-key { width: 18px; height: 6px; border-radius: 0; background: var(--bad); }
+
+.pc-strip-wrap { margin: 30px 0 0; position: relative; max-width: 1080px; }
+.pc-strip-wrap figcaption { font-weight: 600; margin-bottom: 10px; }
+.pc-strip { margin: 0; padding: 4px 0 10px; display: flex; flex-wrap: wrap; gap: 14px 18px; }
+.pc-ten { display: flex; gap: 6px; }
+.pc-cell { width: 20px; height: 27px; cursor: default; }
+.pc-cell.late::before { content: ""; position: absolute; left: -1.5px; right: -1.5px; bottom: -8px; height: 4px; background: var(--bad); }
+.pc-cell:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; box-shadow: 0 0 0 5px var(--target); }
+.pc-cell[data-run]:hover { outline: 2px solid var(--ink); outline-offset: 2px; }
+.pc-tip { transform: translate(-50%, calc(-100% - 10px)); }
+.pc-tip.flip { transform: translate(calc(-100% + 20px), calc(-100% - 10px)); }
+.pc-tip p + p { margin-top: 2px; }
+.pc-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; color: var(--ink-2); font-size: 13px; margin-top: 6px; }
+.pc-key .key { gap: 8px; }
+.powercut .table-twin td, .powercut .table-twin th { text-align: left; }
+.pc-warn { margin: 18px 0 0; padding: 0 0 0 12px; list-style: none; border-left: 4px solid var(--bad); max-width: 80ch; }
+.pc-warn li { color: var(--ink); }
+.pc-warn li + li { margin-top: 4px; }
+.pc-source { color: var(--ink-2); font-size: 13px; margin-top: 16px; }
+.pc-source code, .pc-empty code { font: 500 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; background: var(--plaster); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+.pc-empty { display: grid; gap: 8px; max-width: 70ch; }
+.pc-empty .pc-headline { color: var(--ink-2); }
+.pc-empty code { font-size: 15px; }
+.pc-error { color: var(--bad); font-weight: 600; max-width: 80ch; }
+
 /* ---------------- tamper wall ---------------- */
 .tamper { padding-top: 48px; padding-bottom: 32px; }
 .tamper-list { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 0; max-width: 980px; }
@@ -335,8 +406,15 @@ button.quiet:hover { background: var(--plaster); }
   .counters { grid-template-columns: 1fr 1fr; }
   .inv-charts { grid-template-columns: 1fr; }
   .tamper-list li { grid-template-columns: 1fr; gap: 6px; }
+  .pc-split { grid-template-columns: 1fr; gap: 26px; }
+  .pc-headline { font-size: 34px; }
+  .pc-icon svg { width: 24px; height: 24px; }
+  .pc-strip { gap: 12px 14px; }
+  .pc-ten { gap: 5px; }
+  .pc-cell { width: 18px; height: 24px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
+  .pc-state i { animation: none; }
 }
