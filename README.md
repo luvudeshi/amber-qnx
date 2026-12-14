@@ -94,11 +94,12 @@ Before them, a one-shot boot step (`amber-edr-disk`, the only Amber step that ru
 
 On macOS or Linux (needs a C compiler and Node 18 or later):
 
-<!-- WS2: switch to "make demo" once it lands -->
 ```bash
-host/dev.sh                      # builds the host programs, starts the simulator, recorder and dashboard
-                                 # then browse to http://127.0.0.1:8563/ and press "Frontal crash" in the test programme
+make demo     # builds the host programs, starts the simulator, recorder and dashboard, and opens
+              # http://127.0.0.1:8600/?autoplay=frontal: a short drive, then a frontal crash the recorder seals
 ```
+
+Ctrl-C stops it. `make check` runs every host-side test.
 
 The same recorder code runs; the platform layer falls back from timer pulses and `SCHED_FIFO` to `nanosleep`. More in [Host-only development mode](#8-host-only-development-mode).
 
@@ -207,26 +208,23 @@ The dashboard runs the same reader when you press "Reconstruct with AI". Options
 ### 7. Host tests
 
 ```bash
-make HOST=1 test                          # ring buffer, trigger, record, store, end-to-end pipeline
+make check                                # all of the below, in this order
+make HOST=1 test                          # ring buffer, trigger, record, store, end-to-end pipeline, crash points
+make HOST=1 SAN=1 test                    # the same under AddressSanitizer and UBSan (build/host-san)
+make HOST=1 SAN=1 fuzz-smoke              # 100,000 mutated records through the verifier and its JSON (make check runs 4,000)
 node host/edr-reader/test-citations.mjs   # the AI reader's citation checker
-node host/dashboard/js/test-records.mjs   # dashboard record parsing
-node host/dashboard/js/test-scorecard.mjs # dashboard power-cut scorecard
-host/qemu/test-plug-pull.sh               # plug-pull harness, dry run
+node host/dashboard/js/test-*.mjs         # dashboard: records, scorecard, report, tamper wall
 python3 host/plug-pull/test_score.py      # plug-pull scoring
+host/qemu/test-plug-pull.sh               # plug-pull harness, dry run
 ```
+
+`tests/test_crashpoints.c` stops the store after each storage syscall in turn (commit, erase and first-boot key creation) and checks that every crash point leaves a store that verifies; see [docs/power-safety.md](docs/power-safety.md#results). `tests/fuzz_verify.c` also builds as a libFuzzer target (`make HOST=1 fuzz-libfuzzer`, clang with libFuzzer). CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `make check` with `-Werror` on macOS and Linux, the clang static analyzer and a 60-second libFuzzer run. It builds only the host programs: the QNX builds, and the QNX-only programs `edr-mgr`, `decoy-infotainment` and `edr-ctl`, need the QNX SDP and are built locally with `docker/build.sh`.
 
 ### 8. Host-only development mode
 
 No QNX licence? Run `host/doctor.sh` first: it checks GitHub access, your clone and the toolchain, and says which work you can do on this machine.
 
-`host/dev.sh` builds the host programs (`make HOST=1`) and runs the simulator on port 5555, the recorder on `build/host/edr` and the dashboard on 8563. On QNX the platform layer uses timer pulses and `SCHED_FIFO`; on the host it falls back to `nanosleep`, so the same recorder code runs. To use other ports (for example while the VM owns 5555):
-
-```bash
-make HOST=1
-build/host/vehicle-sim -p 5600 &
-build/host/edr-recorder -d build/host/edr &
-AMBER_TEL=127.0.0.1:5600 AMBER_HTTP=8600 AMBER_VERIFY="build/host/edr-verify -d build/host/edr -j" node host/server.mjs
-```
+`host/dev.sh` builds the host programs (`make HOST=1`) and runs the simulator, the recorder on `build/host/edr` and the dashboard. On QNX the platform layer uses timer pulses and `SCHED_FIFO`; on the host it falls back to `nanosleep`, so the same recorder code runs. It takes the first free ports from 5600 (telemetry) and 8600 (dashboard) and never 2222, 5555 or 8563, so it can run next to the QEMU VM. Options: `--open` opens the dashboard with `?autoplay=frontal`, `--fresh` starts with an empty record directory, `--dir DIR`, `--tel-port N` and `--http-port N`. The old defaults are `host/dev.sh --tel-port 5555 --http-port 8563`. `make demo` is `host/dev.sh --open --fresh --dir build/host/demo`. Only one host stack can run at a time, because the host programs share one vehicle bus.
 
 `build/host/mkrecords <dir> frontal rear-end` writes sealed records offline through the real recorder code.
 
