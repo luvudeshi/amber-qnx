@@ -18,6 +18,7 @@ const char *edr_status_str(edr_status_t st)
     case EDR_ERR_GAP:     return "sequence gap (a record was deleted)";
     case EDR_ERR_IO:      return "I/O error";
     case EDR_ERR_SIZE:    return "wrong size (truncated)";
+    case EDR_ERASED:      return "ERASED (tombstone, chain intact)";
     }
     return "unknown";
 }
@@ -46,8 +47,51 @@ void edr_record_seal(edr_record_t *r, const uint8_t secret_key[64],
     crypto_eddsa_sign(r->sig, secret_key, r->hash, 32);
 }
 
+static int all_zero(const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    uint8_t acc = 0;
+    for (size_t i = 0; i < n; i++)
+        acc |= b[i];
+    return acc == 0;
+}
+
+void edr_record_tombstone(edr_record_t *r)
+{
+    memcpy(r->magic, EDR_TOMB_MAGIC, 8);
+    r->ignition_cycle = 0;
+    r->time_zero_ms = 0;
+    r->n_pre = 0;
+    r->n_pre10 = 0;
+    r->n_dv = 0;
+    r->max_dv_kmh = 0.0f;
+    r->max_dv_time_ms = 0;
+    memset(r->pre, 0, sizeof r->pre);
+    memset(r->pre10, 0, sizeof r->pre10);
+    memset(r->dv_kmh, 0, sizeof r->dv_kmh);
+}
+
+static edr_status_t check_tombstone(const edr_record_t *r, const uint8_t *pinned_pub)
+{
+    if (r->version != EDR_VERSION)
+        return EDR_ERR_VERSION;
+    /* a locked record may never be erased; the data must really be gone */
+    if (r->seq == 0 || (r->flags & EDR_FLAG_LOCKED) || r->n_pre || r->n_pre10 || r->n_dv ||
+        r->ignition_cycle || r->time_zero_ms || r->max_dv_kmh != 0.0f || r->max_dv_time_ms ||
+        !all_zero(r->pre, sizeof r->pre) || !all_zero(r->pre10, sizeof r->pre10) ||
+        !all_zero(r->dv_kmh, sizeof r->dv_kmh))
+        return EDR_ERR_FIELDS;
+    if (crypto_eddsa_check(r->sig, r->signer_pub, r->hash, 32) != 0)
+        return EDR_ERR_SIG;
+    if (pinned_pub && crypto_verify32(pinned_pub, r->signer_pub) != 0)
+        return EDR_ERR_KEY;
+    return EDR_ERASED;
+}
+
 edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub)
 {
+    if (memcmp(r->magic, EDR_TOMB_MAGIC, 8) == 0)
+        return check_tombstone(r, pinned_pub);
     if (memcmp(r->magic, EDR_MAGIC, 8) != 0)
         return EDR_ERR_MAGIC;
     if (r->version != EDR_VERSION)

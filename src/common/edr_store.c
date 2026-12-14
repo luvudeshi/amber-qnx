@@ -51,14 +51,78 @@ static int fsync_dir(const char *dir)
     return rc;
 }
 
-int edr_store_commit(const char *dir, const edr_record_t *r)
-{
-    char tmp[512], fin[512];
-    int phase = record_phase(r);
-    const char *kind = phase == EDR_PHASE_FULL ? "full" : "pre";
-    snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.tmp", dir, r->seq, kind);
-    edr_store_path(dir, r->seq, phase, fin, sizeof fin);
+/* ------------------------------------------------------------- reserve */
 
+static uint8_t zeros[16384];
+
+int edr_store_reserve(const char *dir, unsigned nrecords)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/" EDR_RESERVE_NAME, dir);
+    int fd = open(path, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0)
+        return -errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -EINVAL;
+    }
+    off_t want = (off_t)nrecords * (off_t)EDR_RECORD_SIZE;
+    off_t have = st.st_size;
+    int rc = 0;
+    if (have < want && lseek(fd, have, SEEK_SET) == have) {
+        /* real zeros, not a sparse ftruncate: the blocks must be allocated */
+        while (have < want) {
+            size_t n = (size_t)(want - have) < sizeof zeros ? (size_t)(want - have) : sizeof zeros;
+            ssize_t w = write(fd, zeros, n);
+            if (w <= 0) {
+                rc = w < 0 ? -errno : -EIO;
+                break;
+            }
+            have += w;
+        }
+        if (fsync(fd) != 0 && rc == 0)
+            rc = -errno;
+    }
+    close(fd);
+    return rc;
+}
+
+/* Give back up to `bytes` of the reserve. Returns 1 if anything was freed. */
+static int reserve_release(const char *dir, off_t bytes)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/" EDR_RESERVE_NAME, dir);
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return 0;
+    struct stat st;
+    int freed = 0;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        off_t left = st.st_size > bytes ? st.st_size - bytes : 0;
+        if (ftruncate(fd, left) == 0) {
+            fsync(fd);
+            freed = 1;
+        }
+    }
+    close(fd);
+    return freed;
+}
+
+off_t edr_store_reserve_bytes(const char *dir)
+{
+    char path[512];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/" EDR_RESERVE_NAME, dir);
+    return stat(path, &st) == 0 ? st.st_size : 0;
+}
+
+/* -------------------------------------------------------------- commit */
+
+/* Write tmp, fsync, rename over fin, fsync the directory. */
+static int write_replace(const char *dir, const char *tmp, const char *fin,
+                         const edr_record_t *r)
+{
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0444);
     if (fd < 0)
         return -errno;
@@ -76,6 +140,27 @@ int edr_store_commit(const char *dir, const edr_record_t *r)
         return rc;
     }
     return fsync_dir(dir);
+}
+
+int edr_store_commit(const char *dir, const edr_record_t *r)
+{
+    char tmp[512], fin[512];
+    if (r->seq < 1 || r->seq > EDR_MAX_RECORDS)
+        return -ERANGE;                 /* the store holds seq 1..EDR_MAX_RECORDS */
+    int phase = record_phase(r);
+    const char *kind = phase == EDR_PHASE_FULL ? "full" : "pre";
+    snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.tmp", dir, r->seq, kind);
+    edr_store_path(dir, r->seq, phase, fin, sizeof fin);
+
+    /* never replace a committed record (rename() would, silently) */
+    struct stat st;
+    if (lstat(fin, &st) == 0)
+        return -EEXIST;
+
+    int rc = write_replace(dir, tmp, fin, r);
+    if (rc == -ENOSPC && reserve_release(dir, (off_t)EDR_RESERVE_STEP * EDR_RECORD_SIZE))
+        rc = write_replace(dir, tmp, fin, r);  /* the evidence partition was full */
+    return rc;
 }
 
 edr_status_t edr_store_load(const char *path, edr_record_t *out)
@@ -115,6 +200,37 @@ static int cmp_u32(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+int edr_store_parse_name(const char *name, uint32_t *seq, int *phase)
+{
+    if (strncmp(name, "event_", 6) != 0)
+        return -1;
+    const char *p = name + 6;
+    unsigned long v = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (unsigned long)(*p - '0');
+        if (v > EDR_MAX_RECORDS)
+            return -1;
+        p++;
+    }
+    int ph;
+    if (strcmp(p, "_pre.edr") == 0)
+        ph = EDR_PHASE_PRE;
+    else if (strcmp(p, "_full.edr") == 0)
+        ph = EDR_PHASE_FULL;
+    else
+        return -1;
+    if (v < 1)
+        return -1;
+    char canon[64];
+    edr_store_path("", (uint32_t)v, ph, canon, sizeof canon);
+    if (strcmp(canon + 1, name) != 0)   /* only the exact name we write */
+        return -1;
+    *seq = (uint32_t)v;
+    if (phase)
+        *phase = ph;
+    return 0;
+}
+
 int edr_store_scan(const char *dir, uint32_t *seqs, int max)
 {
     DIR *d = opendir(dir);
@@ -122,12 +238,26 @@ int edr_store_scan(const char *dir, uint32_t *seqs, int max)
         return -errno;
     int n = 0;
     struct dirent *e;
-    while ((e = readdir(d)) && n < max) {
-        unsigned s;
-        char kind[16];
-        if (sscanf(e->d_name, "event_%u_%15s", &s, kind) == 2 &&
-            (strcmp(kind, "pre.edr") == 0 || strcmp(kind, "full.edr") == 0))
-            seqs[n++] = s;
+    while ((e = readdir(d))) {
+        uint32_t s;
+        if (edr_store_parse_name(e->d_name, &s, NULL) != 0)
+            continue;
+        if (n > 0 && seqs[n - 1] == s)
+            continue;                   /* pre and full listed next to each other */
+        if (n == max) {
+            /* compact (pre+full twice per seq) before giving up */
+            qsort(seqs, (size_t)n, sizeof(*seqs), cmp_u32);
+            int w = 0;
+            for (int i = 0; i < n; i++)
+                if (w == 0 || seqs[i] != seqs[w - 1])
+                    seqs[w++] = seqs[i];
+            n = w;
+            if (n == max) {             /* cannot happen: seq <= EDR_MAX_RECORDS */
+                closedir(d);
+                return -EOVERFLOW;
+            }
+        }
+        seqs[n++] = s;
     }
     closedir(d);
     qsort(seqs, (size_t)n, sizeof(*seqs), cmp_u32);
@@ -219,6 +349,59 @@ int edr_key_load_or_create(const char *dir, uint8_t secret_key[64],
     return 0;
 }
 
+/* Tombstone one phase file. 1 = done, 0 = already a tombstone / absent. */
+static int tombstone_file(const char *dir, uint32_t seq, int phase, edr_record_t *r)
+{
+    char tmp[512], fin[512];
+    edr_store_path(dir, seq, phase, fin, sizeof fin);
+    if (edr_store_load(fin, r) != EDR_OK || memcmp(r->magic, EDR_TOMB_MAGIC, 8) == 0)
+        return 0;
+    edr_record_tombstone(r);
+    snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.erase.tmp", dir, seq,
+             phase == EDR_PHASE_FULL ? "full" : "pre");
+    int rc = write_replace(dir, tmp, fin, r);
+    return rc < 0 ? rc : 1;
+}
+
+int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub)
+{
+    static edr_record_t r;
+    char path[512];
+    int present = 0, erased = 0;
+    if (seq < 1 || seq > EDR_MAX_RECORDS)
+        return -ERANGE;
+    /* every phase file of the event must verify and be unlocked first */
+    for (int phase = EDR_PHASE_PRE; phase <= EDR_PHASE_FULL; phase++) {
+        edr_store_path(dir, seq, phase, path, sizeof path);
+        edr_status_t st = edr_store_load(path, &r);
+        if (st == EDR_ERR_IO && access(path, F_OK) != 0)
+            continue;
+        present++;
+        if (st == EDR_OK)
+            st = edr_record_check(&r, pinned_pub);
+        if (st == EDR_ERASED) {
+            erased++;
+            continue;
+        }
+        if (st != EDR_OK)
+            return -EBADMSG;            /* does not verify: kept as evidence */
+        if (r.flags & EDR_FLAG_LOCKED)
+            return -EPERM;              /* Part 563: locked events stay */
+    }
+    if (!present)
+        return -ENOENT;
+    if (erased == present)
+        return -EALREADY;
+    /* full first: if power fails in between, the event is half erased, still
+     * verifies, and erasing it again finishes the job */
+    for (int phase = EDR_PHASE_FULL; phase >= EDR_PHASE_PRE; phase--) {
+        int rc = tombstone_file(dir, seq, phase, &r);
+        if (rc < 0)
+            return rc;
+    }
+    return 0;
+}
+
 int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
                          edr_verify_cb cb, void *ctx)
 {
@@ -248,23 +431,23 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
         } else {
             if (st == EDR_OK)
                 st = edr_record_check(&r, pinned_pub);
-            if (st == EDR_OK && (r.flags & EDR_FLAG_PRE) == 0)
+            if (EDR_STATUS_GOOD(st) && (r.flags & EDR_FLAG_PRE) == 0)
                 st = EDR_ERR_FIELDS;
-            if (st == EDR_OK && gap)
+            if (EDR_STATUS_GOOD(st) && gap)
                 st = EDR_ERR_GAP;
-            if (st == EDR_OK && r.seq != seqs[i])
+            if (EDR_STATUS_GOOD(st) && r.seq != seqs[i])
                 st = EDR_ERR_FIELDS;
-            if (st == EDR_OK) {
+            if (EDR_STATUS_GOOD(st)) {
                 const uint8_t zero[32] = {0};
                 const uint8_t *want = have_prev ? prev : zero;
                 if (memcmp(r.prev_hash, want, 32) != 0)
                     st = EDR_ERR_CHAIN;
             }
-            if (st != EDR_OK)
+            if (!EDR_STATUS_GOOD(st))
                 failures++;
             if (cb)
                 cb(ctx, seqs[i], path, st == EDR_ERR_IO || st == EDR_ERR_SIZE ? NULL : &r, st);
-            if (st == EDR_OK)
+            if (EDR_STATUS_GOOD(st))
                 pre_ok = 1;
             if (st != EDR_ERR_IO && st != EDR_ERR_SIZE) {
                 memcpy(prev, r.hash, 32);
@@ -277,15 +460,15 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
             st = edr_store_load(path, &r);
             if (st == EDR_OK)
                 st = edr_record_check(&r, pinned_pub);
-            if (st == EDR_OK && (r.flags & EDR_FLAG_FULL) == 0)
+            if (EDR_STATUS_GOOD(st) && (r.flags & EDR_FLAG_FULL) == 0)
                 st = EDR_ERR_FIELDS;
-            if (st == EDR_OK && r.seq != seqs[i])
+            if (EDR_STATUS_GOOD(st) && r.seq != seqs[i])
                 st = EDR_ERR_FIELDS;
-            if (st == EDR_OK) {
+            if (EDR_STATUS_GOOD(st)) {
                 if (!pre_ok || !have_prev || memcmp(r.prev_hash, prev, 32) != 0)
                     st = EDR_ERR_CHAIN;
             }
-            if (st != EDR_OK)
+            if (!EDR_STATUS_GOOD(st))
                 failures++;
             if (cb)
                 cb(ctx, seqs[i], path, st == EDR_ERR_IO || st == EDR_ERR_SIZE ? NULL : &r, st);

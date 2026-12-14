@@ -22,6 +22,7 @@
 #include "edr_types.h"
 
 #define EDR_MAGIC        "AMBEREDR"
+#define EDR_TOMB_MAGIC   "AMBERTMB"  /* an erased record (tombstone), see below */
 #define EDR_VERSION      2u
 
 #define EDR_FLAG_LOCKED  0x1u   /* may never be overwritten (airbag event) */
@@ -69,7 +70,11 @@ typedef enum {
     EDR_ERR_GAP,        /* a sequence number is missing (deleted) */
     EDR_ERR_IO,
     EDR_ERR_SIZE,       /* truncated / wrong length               */
+    EDR_ERASED,         /* NOT a failure: a valid tombstone       */
 } edr_status_t;
+
+/* A good record or a valid tombstone: the chain continues through it. */
+#define EDR_STATUS_GOOD(st) ((st) == EDR_OK || (st) == EDR_ERASED)
 
 const char *edr_status_str(edr_status_t st);
 
@@ -83,6 +88,15 @@ void edr_record_seal(edr_record_t *r, const uint8_t secret_key[64],
 /* Check one record on its own (magic, fields, hash, signature).
  * If pinned_pub is non-NULL the signer must be that key. */
 edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub);
+
+/* Turn a sealed, UNLOCKED record into a tombstone (this is what an approved
+ * erase does): magic AMBERTMB, the data (samples, delta-V, summary fields)
+ * zeroed, while seq, flags, prev_hash, signer_pub, hash and sig are kept. The
+ * hash can no longer be recomputed, but the signature over it still verifies
+ * and the next file's prev_hash still points at it, so the hash chain and the
+ * sequence stay intact (deleting the file would break both).
+ * edr_record_check() returns EDR_ERASED for a valid tombstone. */
+void edr_record_tombstone(edr_record_t *r);
 
 /* Derive a device key pair from a 32-byte seed (seed is not modified). */
 void edr_keypair_from_seed(const uint8_t seed[32], uint8_t secret_key[64],
