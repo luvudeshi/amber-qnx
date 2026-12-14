@@ -63,6 +63,7 @@ void vehicle_set_scenario(vehicle_t *v, scenario_id_t id)
     v->speed_kmh = DEFS[id].start_kmh;
     v->crashed = 0;
     v->pulse_active = 0;
+    v->pulse_start_ms = 0;   /* 0 = no impact/jolt pulse yet in this scenario */
 }
 
 static float clampf(float x, float lo, float hi)
@@ -102,8 +103,10 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
         break;
     }
 
-    /* start an impact / jolt pulse */
-    if (d->impact_ms && !v->crashed && !v->pulse_active && tau >= d->impact_ms) {
+    /* start an impact / jolt pulse: once per scenario (a pothole jolt does not
+     * set 'crashed', so without this it would re-fire every 30 ms) */
+    if (d->impact_ms && !v->crashed && !v->pulse_active && v->pulse_start_ms == 0 &&
+        tau >= d->impact_ms) {
         v->pulse_active = 1;
         v->pulse_start_ms = v->t_ms;
         v->pulse_ms = d->impact_len_ms;
