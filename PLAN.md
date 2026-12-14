@@ -1,6 +1,8 @@
 # Amber — remaining scope
 
-Amber already records a frontal crash on QNX 8.0: `SCHED_FIFO`, a 10 ms pulse loop, a BLAKE2b + Ed25519 chain, and an atomic `.tmp` → `fsync` → `rename` → directory `fsync` commit. A frontal crash on the QEMU image commits inside the 150 ms deadline, and the dashboard reads that record off the target.
+> Historical: this is the team's plan from before the work, kept for the record. The current design and results are in [README.md](README.md) and [docs/](docs/). The phase-1 deadline is 100 ms everywhere.
+
+Amber already records a frontal crash on QNX 8.0: `SCHED_FIFO`, a 10 ms pulse loop, a BLAKE2b + Ed25519 chain, and an atomic `.tmp` → `fsync` → `rename` → directory `fsync` commit. A frontal crash on the QEMU image commits within the 100 ms phase-1 deadline, and the dashboard reads that record off the target.
 
 The recorder now freezes `event_N_pre.edr` at the trigger and `event_N_full.edr` after the 250 ms pulse. The scorecard asks `edr-verify` before it will call a file intact. `host/qemu/run.sh` already uses `cache=directsync`, but the guest disk is the `mkqnximage` vmdk and `/data` is mounted `sync=optional`. A plug-pull on that disk does not prove `fs-qnx6`.
 
