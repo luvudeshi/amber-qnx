@@ -691,10 +691,10 @@ int main(int argc, char **argv)
 
     slog2_buffer_set_config_t cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.buffer_set_name = "edr-mgr";
+    cfg.buffer_set_name = "edr_mgr";   /* slog2 maps "-" to "_" anyway */
     cfg.num_buffers = 1;
     cfg.verbosity_level = SLOG2_INFO;
-    cfg.buffer_config[0].buffer_name = "edr-mgr";
+    cfg.buffer_config[0].buffer_name = "edr_mgr";
     cfg.buffer_config[0].num_pages = 8;
     if (slog2_register(&cfg, &g_log, 0) == -1)
         fprintf(stderr, "edr-mgr: slog2_register: %s (logging to stderr only)\n", strerror(errno));

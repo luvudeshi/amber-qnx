@@ -15,7 +15,7 @@
  * The object type in the check is edr-mgr's own type at start-up (secpol
  * "check by operation"), so the policy rules look like
  *     allow investigator_t edrmgr_t:edr { read export };
- * Denials return EPERM and are logged to slogger2 (slog2info -b edr-mgr).
+ * Denials return EPERM and are logged to slogger2 (slog2info -b edr_mgr).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
