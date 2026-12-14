@@ -137,6 +137,31 @@ export function crushable(mat, U, role = 'outer') {
   mat.needsUpdate = true;
 }
 
+/* Metallic flake: a tiled tangent-space normal map of tiny random facets (generated, no download). */
+let FLAKE = null;
+function flakeTexture() {
+  if (FLAKE) return FLAKE;
+  const N = 256, d = new Uint8Array(N * N * 4);
+  let s = 1234567;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < N * N; i++) {
+    const x = rnd() * 2 - 1, y = rnd() * 2 - 1;
+    const z = Math.sqrt(Math.max(0.05, 1 - 0.35 * (x * x + y * y)));
+    const l = Math.hypot(x * 0.6, y * 0.6, z);
+    d[i * 4] = ((x * 0.6) / l * 0.5 + 0.5) * 255; d[i * 4 + 1] = ((y * 0.6) / l * 0.5 + 0.5) * 255;
+    d[i * 4 + 2] = (z / l * 0.5 + 0.5) * 255; d[i * 4 + 3] = 255;
+  }
+  FLAKE = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
+  FLAKE.wrapS = FLAKE.wrapT = THREE.RepeatWrapping;
+  FLAKE.repeat.set(24, 24);
+  FLAKE.magFilter = THREE.LinearFilter; FLAKE.minFilter = THREE.LinearMipmapLinearFilter;
+  FLAKE.generateMipmaps = true; FLAKE.anisotropy = 4;
+  FLAKE.needsUpdate = true;
+  return FLAKE;
+}
+
+const _v = new THREE.Vector3();
+
 export class CarRig {
   /** gltfScene: the loaded (or cloned) scene. paint: optional colour for the body paint. */
   constructor(gltfScene, { paint = null, targets = false, name = 'car' } = {}) {
@@ -184,8 +209,29 @@ export class CarRig {
       glass.roughness = 0.0; glass.metalness = 0; glass.color.set('#20262a'); glass.envMapIntensity = 1.6;
       glass.specularIntensity = 1; glass.ior = 1.5;
     }
+    // automotive paint: metallic base with fine flake under a smooth, hard clearcoat
+    for (const n of ['Paint 1 Carmine', 'Paint 2 Carmine']) {
+      const m = this.mats[n];
+      if (!m) continue;
+      if ('clearcoat' in m) { m.clearcoat = 1; m.clearcoatRoughness = Math.min(m.clearcoatRoughness ?? 0.04, 0.04); }
+      if (!m.normalMap) { m.normalMap = flakeTexture(); m.normalScale = new THREE.Vector2(0.06, 0.06); }
+      if ('clearcoatNormalMap' in m) m.clearcoatNormalMap = null;     // the coat stays glass-smooth over the flake
+      m.envMapIntensity = 1.15;
+    }
+    // rubber is matte (a glossy sidewall reads as plastic); cast-iron discs, painted calipers
+    const tread = this.mats.Tiretread, side = this.mats.Tireside;
+    if (tread) { tread.roughness = 0.92; tread.color.set('#121212'); tread.envMapIntensity = 0.5; }
+    if (side) { side.roughness = 0.78; side.color.set('#181818'); side.envMapIntensity = 0.6; side.normalScale?.set(1.4, 1.4); }
+    const disc = this.mats.Disc;
+    if (disc) { disc.color.set('#8d9093'); disc.roughness = 0.38; disc.metalness = 1; }
+    const cal = this.mats.Brake;
+    if (cal) { cal.color.set('#b0130e'); cal.roughness = 0.32; cal.metalness = 0.2; }
     this.brake = this.mats.Brakelight;
-    if (this.brake) { this.brake.emissiveIntensity = 0.5; }
+    if (this.brake) { this.brake.emissiveIntensity = 0.5; this.brakeEm = this.brake.emissive.clone(); this.brakeCol = this.brake.color.clone(); }
+    // turn signals: the hazards blink after a crash (amber, 1.5 Hz as on a real car)
+    this.signal = this.mats.Signallight;
+    if (this.signal) { this.signal.emissiveIntensity = 0.15; }
+    this.hazardT0 = null;
     const rim = this.mats.Rim2;
     if (rim) { rim.color.set('#9a9da0'); rim.roughness = 0.22; }
     const hl = this.mats.Headlight;
@@ -298,12 +344,43 @@ export class CarRig {
   pose(o) {
     for (const w of this.wheels) { w.spin.rotation.x = o.spin; w.blur.visible = (o.blur || 0) > 0.01; }
     this.blurMat.opacity = Math.min(1, o.blur || 0) * 0.82;
-    this.wheels[0].pivot.rotation.y = this.wheels[1].pivot.rotation.y = THREE.MathUtils.degToRad(o.roadWheel || 0);
-    if (this.steerPivot) this.steerPivot.quaternion.setFromAxisAngle(this.steerAxis, THREE.MathUtils.degToRad(o.steerWheel || 0));
-    this.pivot.rotation.set(o.pitch || 0, 0, o.roll || 0);
-    this.pivot.position.y = CAR.cg.y + (o.heave || 0);
-    if (this.brake) this.brake.emissiveIntensity = 0.5 + 4.5 * (o.brake || 0);
-    const cF = o.crushF || 0;
+    // front wheel angle: o.steer (rad) or o.roadWheel (deg), + left; Ackermann geometry, the inner wheel turns more
+    const delta = Number.isFinite(o.steer) ? o.steer : THREE.MathUtils.degToRad(o.roadWheel || 0);
+    let dl = delta, dr = delta;
+    if (Math.abs(delta) > 1e-4) {
+      const R = CAR.wheelbase / Math.tan(Math.abs(delta)), t = 0.8;          // half track, m
+      const din = Math.atan(CAR.wheelbase / (R - t)), dout = Math.atan(CAR.wheelbase / (R + t));
+      const sg = Math.sign(delta);
+      dl = sg * (sg > 0 ? din : dout); dr = sg * (sg > 0 ? dout : din);
+    }
+    this.wheels[0].pivot.rotation.y = dl; this.wheels[1].pivot.rotation.y = dr;
+    const sw = Number.isFinite(o.steerWheel) ? o.steerWheel : THREE.MathUtils.radToDeg(delta) * 15;
+    if (this.steerPivot) this.steerPivot.quaternion.setFromAxisAngle(this.steerAxis, THREE.MathUtils.degToRad(sw));
+    // suspension: the body (not the wheels) pitches and rolls about the centre of gravity; dive under
+    // braking, squat under throttle, roll in a swerve. Limited to what the springs allow, and the body
+    // rides up at the bump stops so no wheel arch ever sinks into its tyre.
+    const pitch = THREE.MathUtils.clamp(o.pitch || 0, -0.06, 0.07), roll = THREE.MathUtils.clamp(o.roll || 0, -0.075, 0.075);
+    const drop = Math.max((WHEEL.z - CAR.cg.z) * Math.sin(Math.max(0, pitch)), (CAR.cg.z - WHEEL.zr) * Math.sin(Math.max(0, -pitch))) + 0.8 * Math.sin(Math.abs(roll));
+    this.pivot.rotation.set(pitch, 0, roll);
+    this.pivot.position.y = CAR.cg.y + (o.heave || 0) + Math.max(0, drop - 0.035);
+    const cF = o.crushF || 0, cR0 = o.crushR || 0;
+    // tail lamps: brake glow, dark once the rear is crushed (lenses broken)
+    if (this.brake) {
+      const tailBroken = cR0 > 0.05;
+      this.brake.emissiveIntensity = tailBroken ? 0.05 : 0.5 + 4.5 * (o.brake || 0);
+      this.brake.color.copy(this.brakeCol).multiplyScalar(tailBroken ? 0.4 : 1);
+    }
+    // hazard lamps after a crash (or when asked): a 1.5 Hz square blink with a short lamp fade
+    if (this.signal) {
+      const hz = o.hazard ?? (cF > 0.03 || cR0 > 0.03);
+      if (hz) {
+        const now = performance.now();
+        if (this.hazardT0 == null) this.hazardT0 = now;
+        const ph = (((now - this.hazardT0) / 1000) * 1.5) % 1;
+        const on = ph < 0.5 ? Math.min(1, ph / 0.05) : Math.max(0, 1 - (ph - 0.5) / 0.08);
+        this.signal.emissiveIntensity = 0.15 + 9 * on;
+      } else { this.hazardT0 = null; this.signal.emissiveIntensity = 0.15; }
+    }
     this.U.uCrushF.value = cF;
     this.U.uCrushR.value = o.crushR || 0;
     // the front wheels are pushed back with the arch (the crush at the tyre's front, z 1.87)
@@ -326,6 +403,16 @@ export class CarRig {
       this.headlight.emissiveIntensity = broken ? 0 : 7;
       this.headlight.color.copy(this.hlColor).multiplyScalar(broken ? 0.15 : 1);
     }
+  }
+  /** World-space tyre contact points, [FL, FR, RL, RR] (call after the car's world matrix is current). */
+  wheelWorldPositions() {
+    this.root.updateMatrixWorld(true);
+    return this.wheels.map((w) => {
+      const p = new THREE.Vector3();
+      w.pivot.getWorldPosition(p);
+      _v.set(0, 1, 0).transformDirection(this.car.matrixWorld);
+      return p.addScaledVector(_v, -WHEEL.r);
+    });
   }
   /** Call after the car's world matrix changes (before rendering). */
   sync() {
