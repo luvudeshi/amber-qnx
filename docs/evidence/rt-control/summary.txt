@@ -1,0 +1,4 @@
+A all rows: rows=23 event_recorded=21 phase1_on_time=21 phase1_late=0 commit_failed=0 samples_overrun=0 ticks_total=408245 ticks_late=374096 ticks_missed=35 sim_ticks_total=408240 sim_ticks_late=374109 sim_ticks_missed=0
+A host awake: rows=10 event_recorded=10 phase1_on_time=10 phase1_late=0 commit_failed=0 samples_overrun=0 ticks_total=17795 ticks_late=8 ticks_missed=19 sim_ticks_total=17791 sim_ticks_late=14 sim_ticks_missed=0
+B all rows: rows=16 event_recorded=3 phase1_on_time=3 phase1_late=0 commit_failed=0 samples_overrun=18610 ticks_total=44616 ticks_late=40443 ticks_missed=1595 sim_ticks_total=32601 sim_ticks_late=7023 sim_ticks_missed=0
+B host awake: rows=10 event_recorded=0 phase1_on_time=0 phase1_late=0 commit_failed=0 samples_overrun=13424 ticks_total=19116 ticks_late=16003 ticks_missed=1539 sim_ticks_total=17715 sim_ticks_late=39 sim_ticks_missed=0
