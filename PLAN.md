@@ -2,7 +2,7 @@
 
 Amber already records a frontal crash on QNX 8.0: `SCHED_FIFO`, a 10 ms pulse loop, a BLAKE2b + Ed25519 chain, and an atomic `.tmp` → `fsync` → `rename` → directory `fsync` commit. A frontal crash on the QEMU image commits inside the 150 ms deadline, and the dashboard reads that record off the target.
 
-The recorder still writes only after the 250 ms post-crash pulse. A power cut during that pulse leaves no pre-crash evidence. `host/qemu/run.sh` already uses `cache=directsync`, but the guest disk is the `mkqnximage` vmdk and `/data` is mounted `sync=optional`. A plug-pull on that disk does not prove `fs-qnx6`.
+The recorder now freezes `event_N_pre.edr` at the trigger and `event_N_full.edr` after the 250 ms pulse. The scorecard asks `edr-verify` before it will call a file intact. `host/qemu/run.sh` already uses `cache=directsync`, but the guest disk is the `mkqnximage` vmdk and `/data` is mounted `sync=optional`. A plug-pull on that disk does not prove `fs-qnx6`.
 
 Keep the name Amber. Keep the hash chain, the pulse loop, the seqlock vehicle bus, and the atomic store. Do not switch the chain to SHA-256.
 

@@ -39,9 +39,13 @@ class ScoreTests(unittest.TestCase):
         path.write_bytes(b"\x00" * nbytes)
         return path
 
-    def score(self, directory):
+    def score(self, directory, verify=False):
+        cmd = [sys.executable, str(SCORE)]
+        if not verify:
+            cmd.append("--no-verify")
+        cmd.append(str(directory))
         proc = subprocess.run(
-            [sys.executable, str(SCORE), str(directory)],
+            cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -245,6 +249,64 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(bad.stderr, "", bad.stderr)
         self.assertEqual(bad.returncode, 1)
         self.assertEqual(bad.stdout.splitlines(), [dirty_card])
+
+
+class VerifyTests(unittest.TestCase):
+    """A right-sized file is not a record until edr-verify accepts it."""
+
+    @classmethod
+    def setUpClass(cls):
+        binary = ROOT / "build" / "host" / "edr-verify"
+        mk = ROOT / "build" / "host" / "mkrecords"
+        subprocess.run(["make", "HOST=1", str(binary), str(mk)], cwd=ROOT, check=True)
+        cls.binary = binary
+        cls.mk = mk
+
+    def score(self, directory):
+        proc = subprocess.run(
+            [sys.executable, str(SCORE), str(directory)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode in (0, 1), True, proc.stderr)
+        self.assertEqual(proc.stderr, "", proc.stderr)
+        return proc.returncode, proc.stdout.strip()
+
+    def test_zeros_of_the_right_size_are_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "event_000001_pre.edr").write_bytes(b"\x00" * RECORD_SIZE)
+            code, line = self.score(directory)
+        self.assertEqual(code, 1)
+        self.assertEqual(line, "verdict=corrupt corrupt=1 phase1=NONE")
+
+    def test_real_frontal_is_full_and_a_deleted_full_file_is_pre_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            made = subprocess.run(
+                [str(self.mk), str(directory), "frontal"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr)
+            code, line = self.score(directory)
+            self.assertEqual(code, 0, line)
+            self.assertTrue(line.startswith("verdict=full "), line)
+            for full in directory.glob("event_*_full.edr"):
+                full.unlink()
+            code, line = self.score(directory)
+            self.assertEqual(code, 0, line)
+            self.assertTrue(line.startswith("verdict=pre-only "), line)
+            pre = next(directory.glob("event_*_pre.edr"))
+            data = bytearray(pre.read_bytes())
+            data[200] ^= 0x01
+            pre.chmod(0o644)
+            pre.write_bytes(data)
+            code, line = self.score(directory)
+        self.assertEqual(code, 1)
+        self.assertTrue(line.startswith("verdict=corrupt "), line)
 
 
 if __name__ == "__main__":

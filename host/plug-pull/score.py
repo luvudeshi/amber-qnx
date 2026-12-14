@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
 """Classify one EDR directory after a power cut.
 
-Usage: python3 host/plug-pull/score.py <record-dir>
+Usage: python3 host/plug-pull/score.py [--no-verify] <record-dir>
 
 Prints one line:
   verdict=<absent|pre-only|full|corrupt> corrupt=<0|1> phase1=<ON_TIME|LATE|NONE|FAILED>
 
 Exits 0 for absent, pre-only, or full, and 1 for corrupt.
 A late phase-1 commit stays pre-only or full; phase1=LATE so a campaign
-can count the deadline. Only a torn or inconsistent directory is corrupt.
+can count the deadline. A torn file, a gap, or a file edr-verify rejects
+is corrupt.
+
+By default the structural check is followed by `build/host/edr-verify -j`
+(or $AMBER_EDR_VERIFY). A right-sized file that does not verify is corrupt.
+`--no-verify` skips that and reports shape only.
 """
 
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HEADER = REPO_ROOT / "src" / "common" / "edr_record.h"
+VERIFY_BIN = REPO_ROOT / "build" / "host" / "edr-verify"
+OUTCOMES = ("absent", "pre-only", "full", "corrupt")
 
 EVENT_NAME = re.compile(r"^event_(\d+)_(pre|full)\.(edr|tmp)$")
 LOG_LINE = re.compile(
@@ -125,16 +135,60 @@ def classify(directory):
     return "absent", 0, phase1
 
 
+def verify_outcome(directory):
+    """Ask edr-verify for absent, pre-only, full, or corrupt.
+
+    A non-zero exit is a corrupt store; the JSON outcome is still read.
+    """
+    binary = os.environ.get("AMBER_EDR_VERIFY") or str(VERIFY_BIN)
+    if not Path(binary).is_file():
+        raise ScoreError(f"edr-verify not built: {binary} (make HOST=1)")
+    proc = subprocess.run(
+        [binary, "-d", str(directory), "-j"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as err:
+        detail = proc.stderr.strip() or str(err)
+        raise ScoreError(f"edr-verify did not print JSON: {detail}") from err
+    outcome = data.get("outcome")
+    if outcome not in OUTCOMES:
+        raise ScoreError(f"edr-verify outcome {outcome!r}")
+    return outcome
+
+
+def apply_verify(directory, verdict, phase1):
+    """Structural corrupt stays corrupt. Otherwise edr-verify decides."""
+    outcome = verify_outcome(directory)
+    if verdict == "corrupt" or outcome == "corrupt":
+        return "corrupt", 1, phase1
+    if outcome == "absent":
+        return "absent", 0, "NONE"
+    return outcome, 0, phase1
+
+
 def main(argv):
-    if len(argv) != 1:
-        print("usage: score.py <record-dir>", file=sys.stderr)
+    verify = True
+    args = []
+    for arg in argv:
+        if arg == "--no-verify":
+            verify = False
+        else:
+            args.append(arg)
+    if len(args) != 1:
+        print("usage: score.py [--no-verify] <record-dir>", file=sys.stderr)
         return 2
-    directory = Path(argv[0])
+    directory = Path(args[0])
     if not directory.is_dir():
         print(f"score.py: not a directory: {directory}", file=sys.stderr)
         return 2
     try:
         verdict, corrupt, phase1 = classify(directory)
+        if verify:
+            verdict, corrupt, phase1 = apply_verify(directory, verdict, phase1)
     except (OSError, ScoreError) as err:
         print(f"score.py: {err}", file=sys.stderr)
         return 2
