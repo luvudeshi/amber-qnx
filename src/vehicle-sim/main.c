@@ -32,6 +32,11 @@
 #include "vehicle_bus.h"
 
 static vehicle_bus_t *bus;
+/* the 100 Hz loop's own tick accounting (platform.h), as a control for the
+ * recorder's: vehicle-sim runs above the CPU 0 hog and is not pinned, so a
+ * late tick here means the whole machine stalled (for example the emulator
+ * on the host), not that the scheduler starved a thread */
+static plat_ticker_t tk;
 static volatile int pending_scenario = -1;    /* set by telemetry thread */
 static volatile int cur_scenario = SCN_IDLE;
 static volatile int cur_crashed;
@@ -63,13 +68,17 @@ static int fmt_telemetry(char *buf, size_t n)
         "\"scn\":\"%s\",\"crashed\":%d,"
         "\"rec\":{\"state\":%u,\"events\":%u,\"on_time\":%u,\"late\":%u,\"failed\":%u,"
         "\"last_seq\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u,"
-        "\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u}}\n",
+        "\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u},"
+        "\"sim\":{\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u}}\n",
         plat_name(), s.t_ms, s.speed_kmh, s.accel_long_g, s.accel_lat_g,
         s.throttle_pct, s.steering_deg, s.brake_on, s.belt_driver, s.abs_active,
         scenario_name(cur_scenario), cur_crashed,
         r.state, r.events, r.commits_on_time, r.commits_late, r.commits_failed,
         r.last_seq, r.samples_seen, r.samples_overrun, r.heartbeat,
-        r.ticks_total, r.ticks_late, r.ticks_missed);
+        r.ticks_total, r.ticks_late, r.ticks_missed,
+        (unsigned)__atomic_load_n(&tk.stats.total, __ATOMIC_RELAXED),
+        (unsigned)__atomic_load_n(&tk.stats.late, __ATOMIC_RELAXED),
+        (unsigned)__atomic_load_n(&tk.stats.missed, __ATOMIC_RELAXED));
 }
 
 /* Up to TEL_CLIENTS dashboards (or scripts) at once, each with its own
@@ -238,7 +247,6 @@ int main(int argc, char **argv)
     if (rc != 0)
         fprintf(stderr, "vehicle-sim: rt setup: %s\n", strerror(-rc));
 
-    plat_ticker_t tk;
     rc = plat_ticker_start(&tk, AMBER_SAMPLE_MS, prio);
     if (rc != 0) {
         fprintf(stderr, "vehicle-sim: ticker: %s\n", strerror(-rc));
