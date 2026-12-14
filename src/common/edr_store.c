@@ -10,6 +10,46 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Crash-point hooks (tests/test_crashpoints.c). Built with -DEDR_FAULT and run
+ * with EDR_FAULT_AT=k in the environment, the process _exit(99)s right after
+ * its k-th storage call below (each open, write, fsync, rename, unlink, link
+ * and ftruncate on the commit, erase, key and reserve paths), as if power were
+ * lost between two syscalls. Without EDR_FAULT they are the plain calls. */
+#ifdef EDR_FAULT
+static long fault_n;             /* counts only while EDR_FAULT_AT is set */
+static void fault_point(void)
+{
+    int e = errno;
+    const char *v = getenv("EDR_FAULT_AT");
+    long at = v ? atol(v) : 0;
+    if (at > 0 && ++fault_n >= at)
+        _exit(99);
+    errno = e;
+}
+static int f_open(const char *p, int fl, mode_t m) { int r = open(p, fl, m); fault_point(); return r; }
+static ssize_t f_write(int fd, const void *b, size_t n) { ssize_t r = write(fd, b, n); fault_point(); return r; }
+static int f_fsync(int fd) { int r = fsync(fd); fault_point(); return r; }
+static int f_rename(const char *a, const char *b) { int r = rename(a, b); fault_point(); return r; }
+static int f_unlink(const char *p) { int r = unlink(p); fault_point(); return r; }
+static int f_link(const char *a, const char *b) { int r = link(a, b); fault_point(); return r; }
+static int f_ftruncate(int fd, off_t n) { int r = ftruncate(fd, n); fault_point(); return r; }
+#define ST_OPEN(p, fl, m)   f_open(p, fl, m)
+#define ST_WRITE(fd, b, n)  f_write(fd, b, n)
+#define ST_FSYNC(fd)        f_fsync(fd)
+#define ST_RENAME(a, b)     f_rename(a, b)
+#define ST_UNLINK(p)        f_unlink(p)
+#define ST_LINK(a, b)       f_link(a, b)
+#define ST_FTRUNCATE(fd, n) f_ftruncate(fd, n)
+#else
+#define ST_OPEN(p, fl, m)   open(p, fl, m)
+#define ST_WRITE(fd, b, n)  write(fd, b, n)
+#define ST_FSYNC(fd)        fsync(fd)
+#define ST_RENAME(a, b)     rename(a, b)
+#define ST_UNLINK(p)        unlink(p)
+#define ST_LINK(a, b)       link(a, b)
+#define ST_FTRUNCATE(fd, n) ftruncate(fd, n)
+#endif
+
 void edr_store_path(const char *dir, uint32_t seq, int phase, char *out, size_t n)
 {
     const char *kind = phase == EDR_PHASE_FULL ? "full" : "pre";
@@ -25,7 +65,7 @@ static int write_all(int fd, const void *buf, size_t len)
 {
     const uint8_t *p = buf;
     while (len) {
-        ssize_t w = write(fd, p, len);
+        ssize_t w = ST_WRITE(fd, p, len);
         if (w < 0) {
             if (errno == EINTR)
                 continue;
@@ -39,10 +79,10 @@ static int write_all(int fd, const void *buf, size_t len)
 
 static int fsync_dir(const char *dir)
 {
-    int dfd = open(dir, O_RDONLY);
+    int dfd = ST_OPEN(dir, O_RDONLY, 0);
     if (dfd < 0)
         return -errno;
-    int rc = fsync(dfd) == 0 ? 0 : -errno;
+    int rc = ST_FSYNC(dfd) == 0 ? 0 : -errno;
     close(dfd);
     if (rc == -EINVAL || rc == -EBADF || rc == -ENOTSUP) {
         sync();                 /* some filesystems refuse fsync on a directory */
@@ -59,7 +99,7 @@ int edr_store_reserve(const char *dir, unsigned nrecords)
 {
     char path[512];
     snprintf(path, sizeof path, "%s/" EDR_RESERVE_NAME, dir);
-    int fd = open(path, O_WRONLY | O_CREAT, 0600);
+    int fd = ST_OPEN(path, O_WRONLY | O_CREAT, 0600);
     if (fd < 0)
         return -errno;
     struct stat st;
@@ -74,14 +114,14 @@ int edr_store_reserve(const char *dir, unsigned nrecords)
         /* real zeros, not a sparse ftruncate: the blocks must be allocated */
         while (have < want) {
             size_t n = (size_t)(want - have) < sizeof zeros ? (size_t)(want - have) : sizeof zeros;
-            ssize_t w = write(fd, zeros, n);
+            ssize_t w = ST_WRITE(fd, zeros, n);
             if (w <= 0) {
                 rc = w < 0 ? -errno : -EIO;
                 break;
             }
             have += w;
         }
-        if (fsync(fd) != 0 && rc == 0)
+        if (ST_FSYNC(fd) != 0 && rc == 0)
             rc = -errno;
     }
     close(fd);
@@ -93,15 +133,15 @@ static int reserve_release(const char *dir, off_t bytes)
 {
     char path[512];
     snprintf(path, sizeof path, "%s/" EDR_RESERVE_NAME, dir);
-    int fd = open(path, O_WRONLY);
+    int fd = ST_OPEN(path, O_WRONLY, 0);
     if (fd < 0)
         return 0;
     struct stat st;
     int freed = 0;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
         off_t left = st.st_size > bytes ? st.st_size - bytes : 0;
-        if (ftruncate(fd, left) == 0) {
-            fsync(fd);
+        if (ST_FTRUNCATE(fd, left) == 0) {
+            ST_FSYNC(fd);
             freed = 1;
         }
     }
@@ -123,20 +163,20 @@ off_t edr_store_reserve_bytes(const char *dir)
 static int write_replace(const char *dir, const char *tmp, const char *fin,
                          const void *buf, size_t len)
 {
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0444);
+    int fd = ST_OPEN(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0444);
     if (fd < 0)
         return -errno;
     int rc = write_all(fd, buf, len);
-    if (rc == 0 && fsync(fd) != 0)
+    if (rc == 0 && ST_FSYNC(fd) != 0)
         rc = -errno;
     close(fd);
     if (rc != 0) {
-        unlink(tmp);
+        ST_UNLINK(tmp);
         return rc;
     }
-    if (rename(tmp, fin) != 0) {
+    if (ST_RENAME(tmp, fin) != 0) {
         rc = -errno;
-        unlink(tmp);
+        ST_UNLINK(tmp);
         return rc;
     }
     return fsync_dir(dir);
@@ -151,7 +191,7 @@ int edr_store_write_replace(const char *dir, const char *name, const void *buf, 
         (size_t)snprintf(tmp, sizeof tmp, "%s/%s.tmp", dir, name) >= sizeof tmp)
         return -ENAMETOOLONG;
     /* a leftover from an earlier cut is 0444: start a new file, do not reopen it */
-    if (unlink(tmp) != 0 && errno != ENOENT)
+    if (ST_UNLINK(tmp) != 0 && errno != ENOENT)
         return -errno;
     return write_replace(dir, tmp, fin, buf, len);
 }
@@ -295,7 +335,7 @@ int edr_store_cleanup_tmp(const char *dir)
         size_t L = strlen(e->d_name);
         if (L > 4 && strcmp(e->d_name + L - 4, ".tmp") == 0) {
             snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-            if (unlink(path) == 0)
+            if (ST_UNLINK(path) == 0)
                 removed++;
         }
     }
@@ -372,23 +412,23 @@ static int create_key(const char *dir, const char *keyf, uint8_t seed[32])
     int rc = read_exact("/dev/urandom", seed, 32);
     if (rc != 0)
         return rc;
-    if (unlink(tmp) != 0 && errno != ENOENT)
+    if (ST_UNLINK(tmp) != 0 && errno != ENOENT)
         return -errno;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0400);
+    int fd = ST_OPEN(tmp, O_WRONLY | O_CREAT | O_EXCL, 0400);
     if (fd < 0)
         return -errno;
     rc = write_all(fd, seed, 32);
-    if (rc == 0 && fsync(fd) != 0)
+    if (rc == 0 && ST_FSYNC(fd) != 0)
         rc = -errno;
     close(fd);
-    if (rc == 0 && link(tmp, keyf) != 0) {
+    if (rc == 0 && ST_LINK(tmp, keyf) != 0) {
         rc = -errno;
         /* no hard links on this filesystem: .key is absent, so a rename
          * cannot replace one either */
-        if (rc != -EEXIST && rename(tmp, keyf) == 0)
+        if (rc != -EEXIST && ST_RENAME(tmp, keyf) == 0)
             rc = 0;
     }
-    unlink(tmp);
+    ST_UNLINK(tmp);
     if (rc == 0)
         rc = fsync_dir(dir);
     return rc;
@@ -411,7 +451,7 @@ int edr_key_load_or_create(const char *dir, uint8_t secret_key[64],
             return -EBADMSG;
         }
         /* nothing was ever signed with it: start again */
-        if (unlink(keyf) != 0)
+        if (ST_UNLINK(keyf) != 0)
             return -errno;
         rc = -ENOENT;
     }
@@ -447,7 +487,7 @@ static int tombstone_file(const char *dir, uint32_t seq, int phase, edr_record_t
     edr_record_tombstone(r);
     snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.erase.tmp", dir, seq,
              phase == EDR_PHASE_FULL ? "full" : "pre");
-    unlink(tmp);                        /* a 0444 leftover of an interrupted erase */
+    ST_UNLINK(tmp);                     /* a 0444 leftover of an interrupted erase */
     int rc = write_replace(dir, tmp, fin, r, sizeof(*r));
     return rc < 0 ? rc : 1;
 }
