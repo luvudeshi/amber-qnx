@@ -223,6 +223,9 @@ export class Hall {
   render(now, dt) {
     const { g, w: W, h: H, dpr } = fitCanvas(this.c, 1.5);
     const Lay = layout(W, H, this.zoom, dpr);
+    // Mid-width windows: keep the car clear of the HTML readout that overlays the hall.
+    const av = Lay.mobile ? null : this.avoidRect();
+    if (av) Lay.rear = Math.max(Lay.rear, Math.min(av.x1 + 24, W - Lay.L * 1.04));
     this.Lay = Lay;
     const s = this.seq;
     if (s && s.phase !== 'impact' && s.phase !== 'wait' && s.phase !== 'drop') { this.advanceResin(g, W, H, now, s); return; }

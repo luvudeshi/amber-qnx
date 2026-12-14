@@ -130,13 +130,14 @@ function runReader(seq) {
 }
 
 /* ---------------- tamper attempts (decoy app on the target) ---------------- */
-// Lines look like: "... decoy: unlink /data/edr/event_000001.edr -> EPERM (blocked)"
+// Lines look like either "... decoy: unlink /data/edr/event_000001.edr -> EPERM (blocked)" or the real
+// slog2info form "Dec 14 04:25:24.200  decoy.249877  decoy  0  open /data/edr/x.edr O_RDWR -> EACCES (blocked)"
 const BLOCKED = /\b(EPERM|EACCES|EROFS|ENOTSUP|EBUSY|denied|blocked|refused)\b/i;
 function parseDecoy(text) {
   const attempts = [];
   for (const raw of text.split('\n')) {
     const line = raw.trim();
-    const m = line.match(/decoy:\s*(.+?)\s*->\s*(.+)$/i);
+    const m = line.match(/(?:decoy:|\sdecoy\s+\d+)\s+(.+?)\s*->\s*(.+)$/i);
     if (!m) continue;
     const [action, ...rest] = m[1].split(/\s+/);
     const time = (line.match(/\b(\d{1,2}:\d{2}:\d{2})(?:\.\d+)?\b/) || [])[1] || null;
@@ -149,7 +150,7 @@ function readSecurity() {
     let cmd, args, source;
     if (SECURITY_CMD) { cmd = '/bin/sh'; args = ['-c', SECURITY_CMD]; source = 'command'; }
     else if (SECURITY_ON_TARGET) {
-      cmd = TARGET_SH; args = ['ssh', 'slog2info 2>/dev/null | grep -i decoy | tail -40']; source = 'target';
+      cmd = TARGET_SH; args = ['ssh', 'slog2info 2>/dev/null | grep -i decoy | grep -e "->" | tail -40']; source = 'target';
     } else {
       resolve({ ok: true, available: false, source: 'none', attempts: [] });
       return;
