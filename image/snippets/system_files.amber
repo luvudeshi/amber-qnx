@@ -1,0 +1,38 @@
+#############################################
+### Amber EDR (image/snippets/system_files.amber)
+#############################################
+[uid=0 gid=0 perms=0755 -optional] bin/vehicle-sim=__AMBER_HOST_BIN__/vehicle-sim
+[uid=0 gid=__AMBER_EDR_ID__ perms=0750 -optional] bin/edr-recorder=__AMBER_HOST_BIN__/edr-recorder
+[uid=0 gid=0 perms=0755 -optional] bin/edr-verify=__AMBER_HOST_BIN__/edr-verify
+#if defined(__AMBER_HAVE_EDR_MGR__)
+[uid=0 gid=__AMBER_EDRMGR_ID__ perms=0750 -optional] bin/edr-mgr=__AMBER_HOST_BIN__/edr-mgr
+#endif
+#if defined(__AMBER_HAVE_DECOY__)
+[uid=0 gid=0 perms=0755 -optional] bin/decoy-infotainment=__AMBER_HOST_BIN__/decoy-infotainment
+#endif
+
+# Boot-time evidence check. Runs as user edr before the recorder starts.
+# Always exits 0 so the recorder still starts; the verdict goes to the console.
+[uid=0 gid=0 perms=0755] bin/amber-boot-verify = {
+#!/bin/sh
+echo amber-verify: checking __AMBER_EDR_DIR__
+out=`__AMBER_BIN__/edr-verify -c -d __AMBER_EDR_DIR__ 2>&1`
+rc=$?
+echo "$out" | while read -r line; do echo "amber-verify: $line"; done
+if [ $rc -eq 0 ]; then
+    echo "amber-verify: PASS"
+else
+    echo "amber-verify: FAIL (edr-verify exit $rc), recorder starts anyway"
+fi
+exit 0
+}
+
+# vehicle-sim creates the vehicle bus (/dev/shmem/amber_vbus) with mode 0660.
+# A umask of 007 keeps the group bits so edr-recorder (group vbus) can map it
+# read-write while everyone else gets nothing.
+[uid=0 gid=0 perms=0755] bin/amber-vsim = {
+#!/bin/sh
+umask 007
+exec __AMBER_BIN__/vehicle-sim "$@"
+}
+__DEFAULT_PERMISSIONS__

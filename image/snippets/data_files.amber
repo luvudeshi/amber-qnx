@@ -1,0 +1,43 @@
+#############################################
+### Amber EDR (image/snippets/data_files.amber)
+#############################################
+# Evidence directory: only the recorder (user edr) writes it; group edr
+# (edr-mgr) may read the sealed records and the pinned public key; nobody
+# else (the infotainment decoy included) can even list it. The signing key
+# (.key) is created 0400 by the recorder, so edr-mgr cannot read it either.
+[uid=__AMBER_EDR_ID__ gid=__AMBER_EDR_ID__ type=dir dperms=0750] edr
+
+# Compatibility links: host tools (host/server.mjs) run /data/bin/edr-verify.
+[uid=0 gid=0 type=dir dperms=0755] bin
+[type=link] bin/edr-verify=/system/bin/edr-verify
+[type=link] bin/vehicle-sim=/system/bin/vehicle-sim
+[type=link] bin/edr-recorder=/system/bin/edr-recorder
+#if defined(__AMBER_HAVE_EDR_MGR__)
+[type=link] bin/edr-mgr=/system/bin/edr-mgr
+#endif
+#if defined(__AMBER_HAVE_DECOY__)
+[type=link] bin/decoy-infotainment=/system/bin/decoy-infotainment
+#endif
+
+#if defined(OPT_SECPOL_develop) || defined(OPT_SECPOL_open)
+# secpolgenerate configuration. This entry wins over the one written by
+# opt_secpol because data.build uses [+dupignore] (first entry wins) and
+# data_files.amber sorts before data_files.opt_secpol. Everything stays
+# unrestricted (so the platform boots and its rules are learned) except the
+# untrusted infotainment type, which is held to the base policy
+# (image/policy/amber.pol): no edr class permission, so edr-mgr refuses it.
+# Edit /data/var/secpol/config on the target and reboot to restrict more
+# types (for example: type edrmgr_t restricted). Check edits first with:
+#   secpolgenerate -c /data/var/secpol/config -N
+[gid=0 uid=0 dperms=777 type=dir] var/secpol
+[gid=0 uid=0 perms=666] var/secpol/config = {
+option unrestricted
+option deny_read_exec
+#if ! defined(OPT_ABLELOCK_yes)
+ability path_trust protect
+#endif
+type console_t unrestricted
+type infot_t restricted
+}
+#endif
+__DEFAULT_PERMISSIONS__

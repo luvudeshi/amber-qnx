@@ -1,0 +1,11 @@
+#define __AMBER_BIN__ /system/bin
+#define __AMBER_EDR_DIR__ /data/edr
+#define __AMBER_TELEMETRY_PORT__ 5555
+#define __AMBER_SECPOL_ENV__ SECPOL_edr_read_GID=__AMBER_READ_GID__ SECPOL_edr_export_GID=__AMBER_READ_GID__ SECPOL_edr_erase_GID=__AMBER_MAINT_GID__
+#if defined(OPT_SECPOL_no)
+#define AMBER_SLM_ABLE(__A__) <SLM:ability>nonroot,allow,__A__</SLM:ability>
+#define AMBER_ON_ABLE(__A__) -A nonroot,allow,__A__
+#else
+#define AMBER_SLM_ABLE(__A__)
+#define AMBER_ON_ABLE(__A__)
+#endif

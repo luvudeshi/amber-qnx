@@ -1,0 +1,7 @@
+#define __AMBER_EDR_ID__      60
+#define __AMBER_EDRMGR_ID__   61
+#define __AMBER_SIM_ID__      62
+#define __AMBER_INFOT_ID__    63
+#define __AMBER_VBUS_GID__    64
+#define __AMBER_READ_GID__    65
+#define __AMBER_MAINT_GID__   66

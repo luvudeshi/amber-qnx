@@ -1,0 +1,63 @@
+  <!-- ===== Amber EDR (image/snippets/slm.amber) =====
+       Order: amber-verify, amber-vehicle-sim, amber-recorder, amber-edr-mgr,
+       amber-decoy. SLM restarts vehicle-sim, the recorder and edr-mgr if
+       they die. With secpol, each runs as its own security type; the
+       user and groups are always explicit so nothing runs as root. -->
+  <SLM:component name="amber-verify">
+    <SLM:depend state="stateless">root-fs</SLM:depend>
+    <SLM:command>__AMBER_BIN__/amber-boot-verify</SLM:command>
+    <SLM:user>__AMBER_EDR_ID__:__AMBER_EDR_ID__</SLM:user>
+    SLMTYPE_P(edr_t)
+    <SLM:waitfor wait="exit" />
+  </SLM:component>
+  <SLM:component name="amber-vehicle-sim">
+    <SLM:depend state="stateless">amber-verify</SLM:depend>
+    <SLM:depend state="stateless">io-sock</SLM:depend>
+    <SLM:command>__AMBER_BIN__/amber-vsim</SLM:command>
+    <SLM:args>-p __AMBER_TELEMETRY_PORT__</SLM:args>
+    <SLM:user>__AMBER_SIM_ID__:__AMBER_VBUS_GID__</SLM:user>
+    <SLM:groups>__AMBER_VBUS_GID__</SLM:groups>
+    SLMTYPE_P(sim_t)
+    <SLM:repair>restart</SLM:repair>
+    <SLM:waitfor wait="pathname">/dev/shmem/amber_vbus</SLM:waitfor>
+  </SLM:component>
+  <SLM:component name="amber-recorder">
+    <SLM:depend state="stateless">amber-vehicle-sim</SLM:depend>
+    <SLM:command>__AMBER_BIN__/edr-recorder</SLM:command>
+    <SLM:args>-d __AMBER_EDR_DIR__</SLM:args>
+    <SLM:user>__AMBER_EDR_ID__:__AMBER_EDR_ID__</SLM:user>
+    <SLM:groups>__AMBER_EDR_ID__,__AMBER_VBUS_GID__</SLM:groups>
+    <SLM:runmask>0x1</SLM:runmask>
+    SLMTYPE_P(edr_t)
+    AMBER_SLM_ABLE(mem_lock)
+    <SLM:repair>restart</SLM:repair>
+  </SLM:component>
+#if defined(__AMBER_HAVE_EDR_MGR__)
+  <SLM:component name="amber-edr-mgr">
+    <SLM:depend state="stateless">amber-recorder</SLM:depend>
+    <SLM:command>__AMBER_BIN__/edr-mgr</SLM:command>
+    <SLM:user>__AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__</SLM:user>
+    <SLM:groups>__AMBER_EDRMGR_ID__,__AMBER_EDR_ID__</SLM:groups>
+    <SLM:envvar>__AMBER_SECPOL_ENV__</SLM:envvar>
+    SLMTYPE_P(edrmgr_t)
+    AMBER_SLM_ABLE(pathspace)
+    <SLM:repair>restart</SLM:repair>
+    <SLM:waitfor wait="pathname">/dev/edr</SLM:waitfor>
+  </SLM:component>
+#endif
+#if defined(__AMBER_HAVE_DECOY__)
+  <SLM:component name="amber-decoy">
+#if defined(__AMBER_HAVE_EDR_MGR__)
+    <SLM:depend state="stateless">amber-edr-mgr</SLM:depend>
+#else
+    <SLM:depend state="stateless">amber-recorder</SLM:depend>
+#endif
+    <SLM:command>__AMBER_BIN__/decoy-infotainment</SLM:command>
+    <SLM:user>__AMBER_INFOT_ID__:__AMBER_INFOT_ID__</SLM:user>
+    <SLM:groups>__AMBER_INFOT_ID__</SLM:groups>
+    <SLM:priority>10r</SLM:priority>
+    <SLM:runmask>0x1</SLM:runmask>
+    SLMTYPE_P(infot_t)
+    <SLM:repair>none</SLM:repair>
+  </SLM:component>
+#endif

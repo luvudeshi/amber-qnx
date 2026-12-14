@@ -1,0 +1,87 @@
+# Amber - base security policy (QNX SDP 8.0 secpol language).
+#
+# Compiled by mkqnximage (--policy=<this file>) with secpolcompile. With
+# --secpol=open (the default in image/build-image.sh) this is the *base*
+# policy that secpolgenerate starts from: a type marked "restricted" in
+# /data/var/secpol/config (see image/snippets/data_files.amber) is held to
+# exactly these rules, and every other type is unrestricted while
+# secpolgenerate records the privileges it uses in /dev/secpolgenerate/policy.
+#
+# Lint on the host (inside the build container):
+#   secpolcompile -o /tmp/amber.bin image/policy/amber.pol
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ---------------------------------------------------------------------------
+# Custom permission class, checked by edr-mgr with secpol_check_permission()
+# on every open/read/devctl of /dev/edr:
+#   read    open /dev/edr and read the record listing
+#   export  read the raw sealed bytes of a record (/dev/edr/<seq>)
+#   erase   DCMD_EDR_ERASE (edr-mgr still refuses LOCKED records)
+# ---------------------------------------------------------------------------
+class edr { read export erase };
+
+# ---------------------------------------------------------------------------
+# Amber process types
+# ---------------------------------------------------------------------------
+attribute edr_server;           # edr-mgr in either phase; object type of edr checks
+attribute amber_svc;            # Amber daemons
+
+type sim_t, amber_svc;          # vehicle-sim: simulated vehicle bus + telemetry
+type edr_t, amber_svc;          # edr-recorder and the boot-time edr-verify
+type edrmgr_t, edr_server, amber_svc;     # edr-mgr while it attaches /dev/edr
+type edrmgr_run_t, edr_server, amber_svc; # edr-mgr after secpol_transition_type(NULL, NULL, 0)
+type infot_t;                   # decoy-infotainment: untrusted, nothing over the edr class
+type edrmaint_t;                # service tooling: the only type that may erase
+
+# edr-mgr drops the pathspace ability once /dev/edr is attached.
+derive_type edrmgr_t run edrmgr_run_t;
+
+# ---------------------------------------------------------------------------
+# Platform types used by mkqnximage (SLM / startup.sh). They are declared only
+# so Amber types can be allowed to connect to their channels. With
+# "option unrestricted" in the secpolgenerate config they stay unrestricted.
+# Resource managers create their channels before they transition to
+# <type>__run, so a channel carries the base type.
+# ---------------------------------------------------------------------------
+type slogger2_t;
+type devb_t;
+type devc_con_t;
+type devc_pty_t;
+type pipe_t;
+type io_sock_t;
+type console_t;
+type user_root_t;
+type user_qnxuser_t;
+
+# ---------------------------------------------------------------------------
+# Channels
+# ---------------------------------------------------------------------------
+# Logging, the filesystems, the console/ptys and pipes for every Amber process.
+allow { amber_svc infot_t edrmaint_t } { slogger2_t devb_t devc_con_t devc_pty_t pipe_t }:channel connect;
+# Private timer/pulse channels (the recorder's 10 ms ticker).
+allow { sim_t edr_t } self:channel connect;
+
+# vehicle-sim serves telemetry over TCP.
+allow sim_t io_sock_t:channel connect;
+
+# Who may talk to edr-mgr at all. The decoy may connect, so that its requests
+# reach edr-mgr and are refused (EPERM) and logged by the edr class check.
+allow { infot_t edrmaint_t console_t user_root_t user_qnxuser_t } edrmgr_t:channel connect;
+
+# ---------------------------------------------------------------------------
+# Abilities and path attachments
+# ---------------------------------------------------------------------------
+# edr-recorder: mlockall() as a non-root user (SCHED_FIFO 63 is unprivileged).
+allow edr_t self:ability { nonroot mem_lock };
+
+# edr-mgr: attach /dev/edr as a non-root user, then drop to edrmgr_run_t.
+allow_attach edrmgr_t /dev/edr;
+allow edrmgr_t self:ability { nonroot pathspace public_channel settypeid:edrmgr_run_t };
+allow edrmgr_run_t self:ability { nonroot public_channel };
+
+# ---------------------------------------------------------------------------
+# Evidence access (the edr class). infot_t is deliberately absent.
+# ---------------------------------------------------------------------------
+allow { console_t user_root_t user_qnxuser_t } edr_server:edr { read export };
+allow edrmaint_t edr_server:edr { read export erase };

@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Amber - build the QNX 8.0 QEMU target image with mkqnximage.
+#
+#   image/build-image.sh [vm-dir]          (default vm-dir: build/vm)
+#
+# What it does (idempotent; safe to re-run):
+#   1. builds Amber for the target in the docker/ container (docker/build.sh).
+#      vehicle-sim, edr-recorder and edr-verify are required; edr-mgr and
+#      decoy-infotainment are optional and skipped with a warning if they do
+#      not build yet.
+#   2. stages image/ into <vm-dir>/local/: snippets/* and policy/amber.pol,
+#      plus a generated snippet that says which binaries exist and where.
+#   3. lints the policy with secpolcompile, then runs mkqnximage --build
+#      inside the container (with LC_ALL=C: mkqnximage orders snippets by
+#      glob, and a UTF-8 collation puts SLM before secpolpush).
+#   4. checks the generated build files (boot order, components, config).
+#
+# Boot the result with:  host/qemu/run.sh <vm-dir>   (one VM at a time)
+#
+# Environment knobs (default in brackets):
+#   SECPOL=open|develop|secure|no   [open]   see image/README.md
+#   SLM=yes|no                       [yes]    no: start from post_startup.sh
+#   POLICY=<file>                    [image/policy/amber.pol]
+#                                    (secure needs a COMPLETE policy, e.g.
+#                                    amber.pol + /dev/secpolgenerate/policy)
+#   ARCH=x86_64|aarch64le            [x86_64]
+#   DATA_SIZE=<MiB>                  [mkqnximage default, 60]
+#   SKIP_COMPILE=1                   use the binaries already in build/<arch>
+#   MKQNXIMAGE_ARGS="..."            extra mkqnximage options
+#   AMBER_CONTAINER=<name>           [amber-qnx-build]
+#
+# Rebuilding wipes the image's /data partition (records included).
+#
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VM="${1:-$ROOT/build/vm}"
+mkdir -p "$VM"
+VM="$(cd "$VM" && pwd)"
+
+SECPOL="${SECPOL:-open}"
+SLM="${SLM:-yes}"
+ARCH="${ARCH:-x86_64}"
+POLICY="${POLICY:-$ROOT/image/policy/amber.pol}"
+CONTAINER="${AMBER_CONTAINER:-amber-qnx-build}"
+KEY="$HOME/.ssh/amber_qnx_ed25519.pub"
+OUT="build/$ARCH"
+
+say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33mwarning: %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31merror: %s\033[0m\n' "$*" >&2; exit 1; }
+
+case "$SECPOL" in open|develop|secure|no) ;; *) die "SECPOL must be open, develop, secure or no";; esac
+case "$SLM" in yes|no) ;; *) die "SLM must be yes or no";; esac
+case "$VM" in "$HOME"/*) ;; *) die "vm-dir must be under \$HOME (the container only mounts \$HOME)";; esac
+[ -f "$POLICY" ] || die "no policy file: $POLICY"
+POLICY="$(cd "$(dirname "$POLICY")" && pwd)/$(basename "$POLICY")"
+docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true ||
+    die "container $CONTAINER is not running (start it with docker/container.sh)"
+
+# in_container <dir> <command>: run a command with the SDP environment
+in_container() {
+    docker exec "$CONTAINER" bash -c "source \"\$HOME/qnx800/qnxsdp-env.sh\" >/dev/null && cd '$1' && $2"
+}
+
+# ---------------------------------------------------------------- 1. build
+HAVE_MGR=0 HAVE_DECOY=0
+if [ "${SKIP_COMPILE:-0}" != 1 ]; then
+    say "Building Amber for $ARCH"
+    "$ROOT/docker/build.sh" "ARCH=$ARCH" "$OUT/vehicle-sim" "$OUT/edr-recorder" "$OUT/edr-verify"
+fi
+for p in vehicle-sim edr-recorder edr-verify; do
+    [ -x "$ROOT/$OUT/$p" ] || die "missing $OUT/$p"
+done
+for p in edr-mgr decoy-infotainment; do
+    ok=0
+    if [ "${SKIP_COMPILE:-0}" = 1 ]; then
+        [ -x "$ROOT/$OUT/$p" ] && ok=1
+    elif [ -d "$ROOT/src/$p" ] && "$ROOT/docker/build.sh" "ARCH=$ARCH" "$OUT/$p"; then
+        ok=1
+    fi
+    if [ $ok = 1 ]; then
+        [ $p = edr-mgr ] && HAVE_MGR=1 || HAVE_DECOY=1
+    else
+        warn "$p is not built yet: leaving it out of the image"
+    fi
+done
+
+# --------------------------------------------------------------- 2. stage
+pidf="$VM/output/qemu.pid"
+if [ -f "$pidf" ]; then
+    pid="$(cat "$pidf")"
+    if ps -p "$pid" -o comm= 2>/dev/null | grep -q qemu; then
+        die "a VM booted from $VM is running (pid $pid); stop it first: kill $pid"
+    fi
+    # Stale (host) pid file: mkqnximage would 'kill' that pid inside the container.
+    rm -f "$pidf"
+fi
+
+say "Staging image/ into $VM/local"
+mkdir -p "$VM/local/snippets" "$VM/local/policy"
+rm -f "$VM/local/snippets/"*.amber "$VM/local/snippets/definitions.zz_amber_build"
+cp "$ROOT/image/snippets/"* "$VM/local/snippets/"
+cp "$POLICY" "$VM/local/policy/amber.pol"
+{
+    echo "#define __AMBER_HOST_BIN__ $ROOT/$OUT"
+    [ $HAVE_MGR = 1 ] && echo "#define __AMBER_HAVE_EDR_MGR__"
+    [ $HAVE_DECOY = 1 ] && echo "#define __AMBER_HAVE_DECOY__"
+    true
+} > "$VM/local/snippets/definitions.zz_amber_build"
+# Snippets removed or renamed in image/snippets would otherwise linger here.
+rm -f "$VM/output/option_files/"*amber* 2>/dev/null || true
+
+POLARG=none
+if [ "$SECPOL" != no ]; then
+    say "Linting the security policy"
+    in_container "$VM/local/policy" "secpolcompile -o amber.lint.bin amber.pol && rm -f amber.lint.bin" ||
+        die "policy does not compile: $POLICY"
+    POLARG="$VM/local/policy/amber.pol"
+    [ "$SECPOL" = secure ] && [ "$POLICY" = "$ROOT/image/policy/amber.pol" ] &&
+        warn "SECPOL=secure with the base policy only: the image will not boot (see image/README.md)"
+fi
+
+# --------------------------------------------------------------- 3. build
+IDENT=none
+if [ -f "$KEY" ]; then IDENT="$KEY"; else warn "no $KEY: image has no ssh key login"; fi
+ARGS=(--type=qemu "--arch=$ARCH" --hostname=amber "--ssh-ident=$IDENT"
+      "--secpol=$SECPOL" "--policy=$POLARG" "--slm=$SLM" --noprompt)
+[ -n "${DATA_SIZE:-}" ] && ARGS+=("--data-size=$DATA_SIZE")
+# shellcheck disable=SC2206
+[ -n "${MKQNXIMAGE_ARGS:-}" ] && ARGS+=(${MKQNXIMAGE_ARGS})
+ARGS+=(--build)
+
+say "mkqnximage ${ARGS[*]}"
+in_container "$VM" "LC_ALL=C mkqnximage $(printf '%q ' "${ARGS[@]}")"
+
+# --------------------------------------------------------------- 4. check
+say "Checking the generated image"
+B="$VM/output/build"
+fail=0
+check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+check "disk image built"            "[ -s '$VM/output/disk-qemu.vmdk' ]"
+check "Amber binaries in /system"    "grep -q 'bin/edr-recorder=$ROOT/$OUT/edr-recorder' '$B/system.build'"
+check "/data/edr owned by edr, 0750" "grep -q 'uid=60 gid=60 type=dir dperms=0750\] edr' '$B/data.build'"
+check "service accounts in passwd"   "grep -q '^edr:x:60:60:' '$B/passwd'"
+if [ "$SLM" = yes ]; then
+    check "SLM starts amber-recorder" "grep -q 'name=\"amber-recorder\"' '$B/slm.cfg'"
+    [ $HAVE_MGR = 1 ] && check "SLM starts amber-edr-mgr" "grep -q 'name=\"amber-edr-mgr\"' '$B/slm.cfg'"
+    [ $HAVE_DECOY = 1 ] && check "SLM starts amber-decoy" "grep -q 'name=\"amber-decoy\"' '$B/slm.cfg'"
+else
+    check "post_startup.sh starts edr-recorder" "grep -q edr-recorder '$B/post_startup.sh'"
+fi
+if [ "$SECPOL" != no ]; then
+    check "policy compiled" "[ -s '$B/secpol.bin' ]"
+    # secpolpush must run before SLM/startup.sh starts anything typed
+    check "secpolpush runs before slm/startup.sh" \
+        "awk '/secpolpush/{if(!p)p=NR} /slm -V|startup.sh/{if(!s)s=NR} END{exit !(p && s && p<s)}' '$B/ifs.build'"
+fi
+if [ "$SECPOL" = open ] || [ "$SECPOL" = develop ]; then
+    check "secpolgenerate config restricts infot_t" \
+        "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{n++} n==1 && /^type infot_t restricted/{f=1} END{exit !f}' '$B/data.build'"
+fi
+[ $fail = 0 ] || die "image checks failed"
+
+echo
+say "Image ready: $VM (SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY)"
+echo "    boot:  host/qemu/run.sh $VM      (kill any other running QEMU first)"
+echo "    shell: host/qemu/target.sh ssh"
