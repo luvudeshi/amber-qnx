@@ -12,7 +12,7 @@
 **[Watch the video](#demo-video)** | **[Try it without QNX](#try-it-without-qnx)** | **[QNX features used](#qnx-features-used)** | [Safety case](docs/safety-case.md) | Honest limits: [see below](#limitations)
 
 <!-- hero: docs/img/hero-crash.gif and .mp4 are made by tools/capture-hero.mjs from the dashboard on the QNX VM -->
-<p align="center"><a href="docs/img/hero-crash.mp4"><img src="docs/img/hero-crash.gif" width="880" alt="A frontal crash on the QNX 8.0 target, from the dashboard: the car brakes into a barrier, the high-speed camera replays the delta-V from the sealed record, the frame floods with amber and the sealed record drops onto the shelf of chained records"></a><br><sub>A frontal crash on the QNX target (open image), sealed into amber and dropped onto the shelf (<a href="docs/img/hero-crash.mp4">MP4</a>). The slow-motion camera labels the record's maximum delta-V at its own point, 110 ms after time zero.</sub></p>
+<p align="center"><a href="docs/img/hero-crash.mp4"><img src="docs/img/hero-crash.gif" width="880" alt="A frontal crash on the QNX 8.0 target, in the dashboard's 3D crash hall: the test car brakes hard and steers left, too late, into a barrier; the high-speed side camera replays the crash with the delta-V curve from the sealed record; the frame floods with amber and the sealed record drops onto the shelf of chained records"></a><br><sub>A frontal crash on the QNX target (hardened image), in the dashboard's 3D crash hall: the car brakes and steers away too late, the high-speed camera replays the impact from the sealed record, slowed 20 times, and the record is sealed into amber and dropped onto the shelf (<a href="docs/img/hero-crash.mp4">MP4</a>). The slow-motion camera labels the record's maximum delta-V at its own point, 110 ms after time zero.</sub></p>
 
 Amber is an automotive **event data recorder** (EDR), built on **QNX 8.0**. When a car crashes it has a fraction of a second to save the last 20 seconds of driving before the power may go, and that record must hold up later as evidence. Amber writes it so that a power cut leaves a complete record or none, never a corrupt one. Every record is chained and signed, a compromised app on the same ECU can't touch it, and a local AI model explains the crash in plain English with every sentence tied to the recorded data. It records the core data elements of US 49 CFR Part 563 as amended in December 2024; [docs/part563-mapping.md](docs/part563-mapping.md) lists which ones are covered and which are not.
 
@@ -22,7 +22,7 @@ There are two images. The **open image** (`build/vm`, secpol in open mode) is th
 
 ## Demo video
 
-The video is recorded on the hardened image: a frontal crash sealed into amber, the investigation and the AI reconstruction, every tamper attempt refused, and a live power cut in the middle of a crash. The shot list is in [docs/demo-script.md](docs/demo-script.md). The clip at the top of this page is its cold open; it was filmed on the open image.
+The video is recorded on the hardened image: a frontal crash sealed into amber, the investigation and the AI reconstruction, every tamper attempt refused, and a live power cut in the middle of a crash. The shot list is in [docs/demo-script.md](docs/demo-script.md). The clip at the top of this page is its cold open; it was filmed on the hardened image too.
 
 ## QNX features used
 
@@ -57,9 +57,11 @@ Each row is something the code or the image really does today. Run the proof com
 
 The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the simulated car live, the sealed records, the investigation of one record, the AI reconstruction, the power-cut test results and every tamper attempt.
 
-<p align="center"><img src="docs/img/crash-sealed-shelf.jpg" width="880" alt="A frontal crash on the QNX target: the note says the record was sealed within the 100 ms deadline and is locked; its phase-1 and full files sit at the end of the shelf of sealed, chained records"></p>
+The crash view is a photoreal 3D crash lab (three.js on WebGL2): the car's speed, braking, steering, sideways g and yaw rate come from the live telemetry, the crash from the sealed record's delta-V, and the crush, the dummy, the airbag and the debris are illustrations, labelled as such on screen; the 3D assets are credited in [host/dashboard/assets/CREDITS.md](host/dashboard/assets/CREDITS.md). Without WebGL2, or with `?view=2d`, the dashboard draws the 2D hall instead.
 
-A frontal crash. The record is sealed at the trigger and again once the 250 ms delta-V window is in; both files verify, and the full one is locked: its maximum delta-V is −37.7 km/h, past the 25 km/h lock threshold.
+<p align="center"><img src="docs/img/crash-sealed-shelf.jpg" width="880" alt="A frontal crash on the QNX target, in the 3D crash hall: the crushed car stands against the barrier; the note says the record was sealed within the 100 ms deadline and is locked; the instrument card shows the delta-V curve from the sealed record, maximum -37.7 km/h at 110 ms; the record's phase-1 and full files sit at the end of the shelf of sealed, chained records"></p>
+
+A frontal crash on the hardened image. The record is sealed at the trigger and again once the 250 ms delta-V window is in; both files verify, and the full one is locked: its maximum delta-V is −37.7 km/h, past the 25 km/h lock threshold. The instrument card works out the crash physics from the record: peak deceleration, the kinetic energy lost, how far the car travelled and how far a belted occupant moved (a model).
 
 <p align="center"><img src="docs/img/investigation.jpg" width="880" alt="The investigation sheet: signature and hash chain verified, phase 1 sealed within the 100 ms deadline, the facts of the record, speed and steering in the 5 seconds before time zero, the delta-V curve and the 10 Hz speed window"></p>
 
