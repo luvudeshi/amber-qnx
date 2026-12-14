@@ -61,6 +61,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log('[capture]', ...a);
 
 /* ---------------- Chrome and a tiny CDP client ---------------- */
+const open = new Set();          // Chrome processes to kill if a capture fails
 async function launch(width, height) {
   const profile = fs.mkdtempSync(path.join(WORK, 'profile-'));
   const p = spawn(CHROME, [
@@ -89,6 +90,7 @@ async function launch(width, height) {
   }
   if (!page) throw new Error('no page target');
   const cdp = await connect(page.webSocketDebuggerUrl);
+  open.add(p);
   return { proc: p, cdp, profile };
 }
 
@@ -159,6 +161,7 @@ async function close(b) {
   b.cdp.close();
   await sleep(300);
   try { b.proc.kill(); } catch {}
+  open.delete(b.proc);
   fs.rmSync(b.profile, { recursive: true, force: true });
 }
 
@@ -368,5 +371,6 @@ try {
   log('work files in', WORK);
 } catch (e) {
   console.error('[capture] failed:', e.message);
+  for (const p of open) try { p.kill(); } catch {}
   process.exit(1);
 }
