@@ -106,10 +106,13 @@ export class Shelf {
       items.push(this.chain(r, linked, i === 0));
       items.push(this.block(r));
     });
+    const sc = this.list.parentElement;
+    // someone looking at the newest end stays there when records are added
+    const atEnd = sc.scrollLeft + sc.clientWidth >= sc.scrollWidth - 8;
     this.list.replaceChildren(...items);
-    if ((!this.shown || this.landing) && recs.length) {   // open on (and land at) the newest end of the shelf
+    if ((!this.shown || this.landing || atEnd) && recs.length) {   // open on (and land at) the newest end of the shelf
       this.shown = true;
-      this.list.parentElement.scrollLeft = this.list.parentElement.scrollWidth;
+      sc.scrollLeft = sc.scrollWidth;
     }
   }
 

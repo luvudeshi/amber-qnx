@@ -6,16 +6,18 @@ Built for the QNX Global Hackathon (Automotive & Mobility).
 
 ## What you will see
 
-The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the simulated car live, the sealed records, the investigation of one record, the AI reconstruction and every tamper attempt.
+The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the simulated car live, the sealed records, the investigation of one record, the AI reconstruction, the power-cut test results and every tamper attempt.
 
 | | |
 |---|---|
-| ![A frontal crash: the record is sealed within the 100 ms deadline, the phase-1 and full files sit on the shelf](docs/img/crash-sealed-shelf.jpg) | ![The investigation sheet: verified signature and chain, speed and steering before time zero, delta-V during the crash](docs/img/investigation.jpg) |
-| A frontal crash. Record 1 is sealed at the trigger and again after the 250 ms pulse; both files verify. | One record: facts, the 5 s and 20 s pre-crash windows and the delta-V curve. |
-| ![The AI reconstruction: each sentence carries fact citations; a sentence the checker removed is shown struck through with its reason](docs/img/ai-reconstruction.jpg) | ![Tamper attempts: every attempt by the infotainment decoy is denied with EPERM or EACCES](docs/img/tamper-wall.jpg) |
-| The AI reconstruction. Every sentence cites facts; the checker removed one it could not match. | Tamper attempts: every attempt is denied. |
+| ![A frontal crash on the QNX target: record 79 is sealed within the 100 ms deadline, its phase-1 and full files sit at the end of the shelf](docs/img/crash-sealed-shelf.jpg) | ![The investigation sheet: verified signature and chain, speed and steering before time zero, delta-V during the crash](docs/img/investigation.jpg) |
+| A frontal crash. The record is sealed at the trigger and again after the 250 ms pulse; both files verify. | One record: facts, the 5 s and 20 s pre-crash windows and the delta-V curve. |
+| ![The AI reconstruction: each sentence carries fact citations; a sentence the checker removed is shown struck through with its reason](docs/img/ai-reconstruction.jpg) | ![Tamper attempts: every attempt by the infotainment decoy is denied, including its attempt to kill edr-recorder](docs/img/tamper-wall.jpg) |
+| The AI reconstruction. Every sentence cites facts; the checker removed one it could not match. | Tamper attempts: all nine kinds are denied, including the kill of `edr-recorder`. |
+| ![The power-cut test: 20 power cuts, 0 corrupt records, 17 complete and 3 phase 1 only](docs/img/power-cut-scorecard.jpg) | |
+| The power-cut test: 20 cuts in the middle of a crash, 0 corrupt records. | |
 
-The screenshots were taken with the host-only stack (no QNX target); the tamper panel shows sample lines in the target's slog2 format. On the QEMU target the same panel reads the decoy's real log.
+All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read with `edr-verify -j` over ssh, tamper lines from the decoy's slog2 log.
 
 ## Key properties
 
