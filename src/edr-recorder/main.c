@@ -11,7 +11,15 @@
  * loop: the rings and the record are static, and the commit.log line is
  * written with open/write from a stack buffer.
  *
+ * Every tick is accounted against its due time (plat_ticker_wait): on time,
+ * late (the recorder was waiting but did not get the CPU within a period) or
+ * missed (it came due while the recorder was still busy committing). The
+ * counts go to the bus (ticks_total, ticks_late, ticks_missed), the telemetry
+ * and commit.log.
+ *
  * Usage: edr-recorder [-d dir] [-P priority]
+ *   -P sets the loop's SCHED_FIFO priority and the timer pulse's priority
+ *      (default 63). Run it below a CPU hog only as a negative control.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -102,13 +110,13 @@ static uint32_t ignition_cycle(const char *dir, int *same_boot)
 }
 
 static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
-                       int on_time, int rc)
+                       int on_time, int rc, const rec_status_t *st)
 {
     /* Human log; the evidence is the record itself. Synced after the commit
      * (outside the deadline clock) so a power cut right after a record does not
      * lose its line, which the plug-pull scorer reads. */
     /* open/write from a stack buffer, not stdio: no FILE is allocated */
-    char path[512], line[160];
+    char path[512], line[256];
     snprintf(path, sizeof path, "%s/commit.log", dir);
     const char *result = rc ? "FAILED" : phase == EDR_PHASE_PRE
         ? (on_time ? "ON_TIME" : "LATE") : "OK";
@@ -118,6 +126,14 @@ static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
                      EDR_PHASE1_DEADLINE_MS, result);
     if (n <= 0 || (size_t)n >= sizeof line)
         return;
+    /* the tick counts at this commit, on their own line so the line above
+     * keeps the format host/plug-pull/score.py parses */
+    int m = snprintf(line + n, sizeof line - (size_t)n,
+                     "seq=%u ticks_total=%u ticks_late=%u ticks_missed=%u\n",
+                     seq, st->ticks_total, st->ticks_late, st->ticks_missed);
+    if (m <= 0 || (size_t)m >= sizeof line - (size_t)n)
+        return;
+    n += m;
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return;
@@ -183,6 +199,9 @@ int main(int argc, char **argv)
 
     for (;;) {
         plat_ticker_wait(&tk);
+        rec.st.ticks_total  = (uint32_t)tk.stats.total;
+        rec.st.ticks_late   = (uint32_t)tk.stats.late;
+        rec.st.ticks_missed = (uint32_t)tk.stats.missed;
         uint32_t overrun = 0;
         int n = vbus_read_new(bus, &next, batch, 64, &overrun);
         rec.st.samples_overrun += overrun;
@@ -216,7 +235,7 @@ int main(int argc, char **argv)
                     (rec.rec.flags & EDR_FLAG_LOCKED) ? " (locked)" : "",
                     crc ? strerror(-crc) : phase == EDR_PHASE_PRE
                         ? (on_time ? "within deadline" : "LATE") : "ok");
-            log_commit(dir, rec.rec.seq, phase, us, on_time, crc);
+            log_commit(dir, rec.rec.seq, phase, us, on_time, crc, &rec.st);
             if (crc == 0 && phase == EDR_PHASE_FULL &&
                 edr_store_reserve_bytes(dir) < (off_t)EDR_RESERVE_RECORDS * EDR_RECORD_SIZE)
                 fprintf(stderr, "edr-recorder: the evidence partition is full: record %u "

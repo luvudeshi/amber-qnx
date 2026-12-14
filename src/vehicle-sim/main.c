@@ -62,12 +62,14 @@ static int fmt_telemetry(char *buf, size_t n)
         "\"thr\":%.1f,\"steer\":%.1f,\"brake\":%u,\"belt\":%u,\"abs\":%u,"
         "\"scn\":\"%s\",\"crashed\":%d,"
         "\"rec\":{\"state\":%u,\"events\":%u,\"on_time\":%u,\"late\":%u,\"failed\":%u,"
-        "\"last_seq\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u}}\n",
+        "\"last_seq\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u,"
+        "\"ticks_total\":%u,\"ticks_late\":%u,\"ticks_missed\":%u}}\n",
         plat_name(), s.t_ms, s.speed_kmh, s.accel_long_g, s.accel_lat_g,
         s.throttle_pct, s.steering_deg, s.brake_on, s.belt_driver, s.abs_active,
         scenario_name(cur_scenario), cur_crashed,
         r.state, r.events, r.commits_on_time, r.commits_late, r.commits_failed,
-        r.last_seq, r.samples_seen, r.samples_overrun, r.heartbeat);
+        r.last_seq, r.samples_seen, r.samples_overrun, r.heartbeat,
+        r.ticks_total, r.ticks_late, r.ticks_missed);
 }
 
 /* Up to TEL_CLIENTS dashboards (or scripts) at once, each with its own
@@ -117,6 +119,10 @@ static void *telemetry_thread(void *arg)
 {
     int port = *(int *)arg;
     int ls = socket(AF_INET, SOCK_STREAM, 0);
+    if (ls < 0) {
+        perror("vehicle-sim: telemetry socket");
+        return NULL;
+    }
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a;

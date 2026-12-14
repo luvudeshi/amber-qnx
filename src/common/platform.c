@@ -63,6 +63,7 @@ int plat_ticker_start(plat_ticker_t *t, unsigned period_ms, int pulse_priority)
 {
     memset(t, 0, sizeof(*t));
     t->period_ms = period_ms;
+    t->period_ns = (uint64_t)period_ms * 1000000ull;
 #ifdef __QNX__
     t->chid = ChannelCreate(_NTO_CHF_PRIVATE);
     if (t->chid < 0)
@@ -71,6 +72,8 @@ int plat_ticker_start(plat_ticker_t *t, unsigned period_ms, int pulse_priority)
     if (t->coid < 0)
         return -errno;
 
+    /* The pulse carries the caller's priority: the receiving thread runs at
+     * it, so edr-recorder -P <prio> moves the whole loop, pulse included. */
     struct sigevent ev;
     SIGEV_PULSE_INIT(&ev, t->coid, pulse_priority, AMBER_PULSE_CODE, 0);
     static timer_t tid;
@@ -82,17 +85,65 @@ int plat_ticker_start(plat_ticker_t *t, unsigned period_ms, int pulse_priority)
     memset(&its, 0, sizeof its);
     its.it_value.tv_nsec = (long)period_ms * 1000000L;
     its.it_interval.tv_nsec = (long)period_ms * 1000000L;
+    t->start_ns = plat_now_ns();
     if (timer_settime(tid, 0, &its, NULL) != 0)
         return -errno;
 #else
     (void)pulse_priority;
-    t->next_ns = plat_now_ns() + (uint64_t)period_ms * 1000000ull;
+    t->start_ns = plat_now_ns();
 #endif
     return 0;
 }
 
+/* Returns 1 if the wake was accounted, 0 if it was a stale pulse for a tick
+ * that an earlier wake already serviced (the caller should wait again). */
+static int ticker_account(plat_ticker_t *t, uint64_t ready, uint64_t now)
+{
+    const uint64_t P = t->period_ns;
+    uint64_t next_due = t->start_ns + (t->due + 1) * P;
+    if (now < next_due) {
+        if (next_due - now > P / 2)
+            return 0;                 /* its tick was serviced already */
+        /* a pulse slightly before its tick is due by our clock: the timer's
+         * phase is earlier than we thought; follow it */
+        uint64_t back = next_due - now;
+        t->start_ns = back < t->start_ns ? t->start_ns - back : 0;
+    }
+    uint64_t D = now > t->start_ns ? (now - t->start_ns) / P : 0;
+    if (D < t->due + 1)
+        D = t->due + 1;
+
+    uint64_t overdue = D - t->due - 1;        /* ticks due+1 .. D-1 */
+    if (overdue) {
+        /* tick k became a period overdue at start + (k + 1) * P. If the caller
+         * was not waiting yet at that moment, its own work made it late. */
+        uint64_t R = ready > t->start_ns ? (ready - t->start_ns) / P : 0;
+        uint64_t missed = 0;
+        if (R >= 1 && R - 1 > t->due) {
+            uint64_t hi = R - 1 < D - 1 ? R - 1 : D - 1;
+            missed = hi - t->due;
+        }
+        t->stats.missed += missed;
+        t->stats.late += overdue - missed;
+    } else {
+        /* on time: follow a timer that runs slightly slow against our clock */
+        uint64_t lat = now - (t->start_ns + D * P);
+        if (lat < P / 10)
+            t->start_ns += lat < PLAT_TICK_SLEW_NS ? lat : PLAT_TICK_SLEW_NS;
+    }
+    t->stats.total += D - t->due;
+    t->due = D;
+    return 1;
+}
+
+int plat_ticker_account(plat_ticker_t *t, uint64_t ready_ns, uint64_t now_ns)
+{
+    return ticker_account(t, ready_ns, now_ns);
+}
+
 int plat_ticker_wait(plat_ticker_t *t)
 {
+    uint64_t ready = plat_now_ns();
 #ifdef __QNX__
     struct _pulse pulse;
     for (;;) {
@@ -102,19 +153,28 @@ int plat_ticker_wait(plat_ticker_t *t)
                 continue;
             return -errno;
         }
-        if (pulse.code == AMBER_PULSE_CODE)
+        if (pulse.code != AMBER_PULSE_CODE)
+            continue;
+        /* Drain the pulses that piled up while we were busy or preempted: the
+         * accounting is by time, so they would only cause extra wakes. */
+        for (;;) {
+            if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, NULL, NULL) == -1)
+                break;
+            if (MsgReceivePulse(t->chid, &pulse, sizeof pulse, NULL) < 0)
+                break;                      /* ETIMEDOUT: the queue is empty */
+        }
+        if (ticker_account(t, ready, plat_now_ns()))
             break;
     }
 #else
+    uint64_t due = t->start_ns + (t->due + 1) * t->period_ns;
     uint64_t now = plat_now_ns();
-    if (t->next_ns > now) {
-        uint64_t d = t->next_ns - now;
+    if (due > now) {
+        uint64_t d = due - now;
         struct timespec ts = { (time_t)(d / 1000000000ull), (long)(d % 1000000000ull) };
         while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
     }
-    t->next_ns += (uint64_t)t->period_ms * 1000000ull;
-    if (plat_now_ns() > t->next_ns + 100ull * 1000000ull)   /* far behind: resync */
-        t->next_ns = plat_now_ns() + (uint64_t)t->period_ms * 1000000ull;
+    (void)ticker_account(t, ready, plat_now_ns());
 #endif
     t->ticks++;
     return 0;

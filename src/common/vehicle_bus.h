@@ -36,6 +36,18 @@ typedef struct {
     uint32_t samples_seen;
     uint32_t samples_overrun; /* samples lost because recorder fell behind   */
     uint32_t heartbeat;       /* increments every recorder tick              */
+    /* Per-tick deadline accounting of the 10 ms loop (platform.h). Counts
+     * only. Appended, so an older reader of the bus still finds the fields
+     * above where it expects them.
+     *   ticks_total   ticks due since the recorder armed
+     *   ticks_late    serviced over one period late although the recorder
+     *                 was waiting for them: it did not get the CPU
+     *   ticks_missed  a period overdue while the recorder was still busy with
+     *                 its own work (a commit); its samples stay in the ring
+     * on time = ticks_total - ticks_late - ticks_missed */
+    uint32_t ticks_total;
+    uint32_t ticks_late;
+    uint32_t ticks_missed;
 } rec_status_t;
 
 typedef struct {
