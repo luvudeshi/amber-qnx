@@ -144,6 +144,9 @@ int recorder_commit(recorder_t *r)
 
     memcpy(r->last_hash, r->rec.hash, 32);
     r->st.last_seq = r->rec.seq;
+    /* The number is used once event_N_pre.edr exists, so a later failure of
+     * phase 2 must not make the next event try N again (EEXIST). */
+    r->next_seq = r->rec.seq + 1;
     if (phase == EDR_PHASE_PRE) {
         /* Phase 2 chains to the file just written. Keep the frozen pre-crash
          * samples and keep accumulating delta-V. */
@@ -155,7 +158,6 @@ int recorder_commit(recorder_t *r)
         return 0;
     }
 
-    r->next_seq = r->rec.seq + 1;
     crash_detect_init(&r->cd);
     r->holdoff = RECORDER_HOLDOFF_SAMPLES;
     r->st.state = REC_STATE_ARMED;

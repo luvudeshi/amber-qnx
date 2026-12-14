@@ -102,7 +102,9 @@ static uint32_t ignition_cycle(const char *dir, int *same_boot)
 static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
                        int on_time, int rc)
 {
-    /* best-effort human log; the durable evidence is the record itself */
+    /* Human log; the evidence is the record itself. Synced after the commit
+     * (outside the deadline clock) so a power cut right after a record does not
+     * lose its line, which the plug-pull scorer reads. */
     char path[512];
     snprintf(path, sizeof path, "%s/commit.log", dir);
     FILE *f = fopen(path, "a");
@@ -112,6 +114,8 @@ static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
         fprintf(f, "seq=%u phase=%s commit_us=%u deadline_ms=%u result=%s\n",
                 seq, phase == EDR_PHASE_PRE ? "pre" : "full", us,
                 EDR_PHASE1_DEADLINE_MS, result);
+        if (fflush(f) == 0)
+            fsync(fileno(f));
         fclose(f);
     }
 }

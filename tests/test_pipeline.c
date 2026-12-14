@@ -6,6 +6,7 @@
 #include "scenario.h"
 
 #include <math.h>
+#include <sys/stat.h>
 
 static recorder_t rec;
 static recorder_t rec_cut;
@@ -132,5 +133,39 @@ int main(void)
     CHECK(recorder_open(&rec_resume, dir, 4) == 0);
     CHECK(rec_resume.next_seq == cut_pre.seq + 1);
     CHECK(memcmp(rec_resume.last_hash, cut_pre.hash, 32) == 0);
+
+    /* Phase 2 fails after phase 1 landed (store made read-only in between):
+     * the next event must take the next number, not retry the used one. */
+    test_tmpdir(dir, sizeof dir, "pipeline_p2fail");
+    static recorder_t rec_p2;
+    CHECK(recorder_open(&rec_p2, dir, 5) == 0);
+    vehicle_t p2;
+    vehicle_init(&p2, 13);
+    int fails = 0, oks = 0;
+    for (int round = 0; round < 2; round++) {
+        vehicle_set_scenario(&p2, SCN_FRONTAL);
+        for (int i = 0; i < 12 * 100; i++) {
+            edr_sample_t s;
+            vehicle_step(&p2, &s);
+            int phase = recorder_feed(&rec_p2, &s);
+            if (!phase)
+                continue;
+            if (round == 0 && phase == EDR_PHASE_FULL)
+                CHECK(chmod(dir, 0555) == 0);
+            int rc = recorder_commit(&rec_p2);
+            if (round == 0 && phase == EDR_PHASE_FULL) {
+                CHECK(chmod(dir, 0755) == 0);
+                if (rc != 0)
+                    fails++;
+            } else if (rc == 0) {
+                oks++;
+            }
+        }
+    }
+    CHECK(fails == 1);                 /* round 0 phase 2 refused */
+    CHECK(oks == 3);                   /* round 0 phase 1, round 1 both phases */
+    edr_store_path(dir, 2, EDR_PHASE_FULL, path, sizeof path);
+    CHECK(access(path, F_OK) == 0);
+    CHECK(edr_store_verify_all(dir, rec_p2.pk, NULL, NULL) == 0);
     CHECK_DONE();
 }
