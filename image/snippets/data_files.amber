@@ -31,9 +31,14 @@
 # to exactly the base policy (image/policy/amber.pol), so a request outside it
 # is DENIED, not just logged. infot_t has no edr class permission, so edr-mgr
 # refuses it; investigator_t may read/export but not erase.
-# Edit /data/var/secpol/config on the target, run sync, then reboot.
-[gid=0 uid=0 dperms=777 type=dir] var/secpol
-[gid=0 uid=0 perms=666] var/secpol/config = {
+# opt_secpol makes var/secpol 0777 and config 0666 ("deliberately generous"
+# for development). Here both are root-only: secpolgenerate reads its base
+# policy (secpol.bin) and this config from /data/var/secpol at every boot, so a
+# writable directory would let any local user (the decoy included) mark its own
+# type unrestricted or swap in its own policy for the next boot.
+# As root: edit /data/var/secpol/config on the target, run sync, then reboot.
+[gid=0 uid=0 dperms=0755 type=dir] var/secpol
+[gid=0 uid=0 perms=0644] var/secpol/config = {
 option unrestricted
 option deny_read_exec
 #if ! defined(OPT_ABLELOCK_yes)
