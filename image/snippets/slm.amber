@@ -44,6 +44,7 @@
     <SLM:args>-d __AMBER_EDR_DIR__</SLM:args>
     <SLM:user>__AMBER_EDR_ID__:__AMBER_EDR_ID__</SLM:user>
     <SLM:groups>__AMBER_EDR_ID__,__AMBER_VBUS_GID__</SLM:groups>
+    <!-- CPU 0 only; the decoy's CPU burner is pinned to the same CPU -->
     <SLM:runmask>0x1</SLM:runmask>
     SLMTYPE_P(edr_t)
     AMBER_SLM_ABLE(mem_lock)
@@ -74,6 +75,9 @@
     <SLM:depend state="stateless">amber-recorder</SLM:depend>
 #endif
     <SLM:command>__AMBER_BIN__/decoy-infotainment</SLM:command>
+    <!-- CPU burner pinned to CPU 0 in code as well (ThreadCtl runmask):
+         the same core as the recorder, so the hog test means something -->
+    <SLM:args>-C 0</SLM:args>
     <SLM:user>__AMBER_INFOT_ID__:__AMBER_INFOT_ID__</SLM:user>
     <SLM:groups>__AMBER_INFOT_ID__</SLM:groups>
     <SLM:priority>10r</SLM:priority>

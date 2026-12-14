@@ -167,6 +167,12 @@ if [ "$SLM" = yes ]; then
     check "SLM starts the recorder through amber-recorder-start" "grep -q 'amber-recorder-start' '$B/slm.cfg'"
     [ $HAVE_MGR = 1 ] && check "SLM starts amber-edr-mgr" "grep -q 'name=\"amber-edr-mgr\"' '$B/slm.cfg'"
     [ $HAVE_DECOY = 1 ] && check "SLM starts amber-decoy" "grep -q 'name=\"amber-decoy\"' '$B/slm.cfg'"
+    # same-core hog test: the recorder and the decoy are both pinned to CPU 0
+    for c in amber-recorder amber-decoy; do
+        [ $c = amber-decoy ] && [ $HAVE_DECOY != 1 ] && continue
+        check "SLM pins $c to CPU 0" \
+            "awk '/name=\"$c\"/{c=1} c && /<SLM:runmask>0x1</{f=1} c && /<\/SLM:component>/{c=0} END{exit !f}' '$B/slm.cfg'"
+    done
 else
     check "post_startup.sh mounts the evidence disk" "grep -q amber-edr-mount '$B/post_startup.sh'"
     check "post_startup.sh starts edr-recorder" "grep -q amber-recorder-start '$B/post_startup.sh'"

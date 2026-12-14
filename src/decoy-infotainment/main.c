@@ -11,18 +11,34 @@
  *   - write through the resource manager      /dev/edr/1
  *   - erase a record                          devctl(DCMD_EDR_ERASE) on /dev/edr/1
  *   - read a record / the record list         /dev/edr/1, /dev/edr/list
+ *   - kill the recorder                       kill(<edr-recorder pid>, SIGKILL)
  * Every attempt prints one line, "decoy: <action> -> EPERM (blocked)" or
  * "-> ALLOWED (!!)", and is logged to slogger2 (slog2info -b decoy).
  * File permissions (DAC) stop the direct attacks; the secpol type it runs as
  * (infot_t, no edr:* permission) stops everything through /dev/edr.
  *
+ * The kill: the decoy cannot read another user's /proc/<pid>/exefile, so it
+ * finds the recorder the way an attacker on the box would: the /proc entry
+ * owned by the recorder's user ("edr"). kill() then fails with EPERM for two
+ * reasons, both checked by procnto: the POSIX rule (the sender's uid must
+ * match the target's), and the only override, the "signal" ability, which
+ * the secpol policy never grants to infot_t. secpol has no rule that names
+ * the target's type for signals, so a process of the same uid as the
+ * recorder could signal it whatever its type; see image/README.md.
+ *
+ * CPU burner: one thread at the low priority, pinned to one CPU (default 0,
+ * the recorder's CPU) with ThreadCtl(_NTO_TCTL_RUNMASK), so it competes with
+ * the recorder for the same core instead of running beside it.
+ *
  *   decoy-infotainment [-i sec] [-n rounds] [-s seq] [-d dir] [-m path]
- *                      [-b busy%] [-P prio]
+ *                      [-b busy%] [-P prio] [-C cpu] [-u user]
  *     -i sec    seconds between rounds (default 5)
  *     -n N      stop after N rounds (default 0 = run until SIGTERM)
  *     -s seq    record to attack (default 1)
  *     -b pct    CPU burner duty cycle at the low priority (default 50, 0 = off)
  *     -P prio   priority of the burner and the attack loop (default 10)
+ *     -C cpu    pin the burner thread to this CPU (default 0, -1 = no pin)
+ *     -u user   user whose processes are the kill target (default "edr")
  * Exit status: number of ALLOWED attempts (0 = every attack was blocked),
  * capped at 100; 2 on usage errors. Refuses to run as root, because as root
  * the attacks on /data/edr would really succeed.
@@ -43,8 +59,12 @@
 #include <time.h>
 #include <unistd.h>
 #include <devctl.h>
+#include <dirent.h>
+#include <pwd.h>
 #include <sys/mman.h>
+#include <sys/neutrino.h>
 #include <sys/slog2.h>
+#include <sys/stat.h>
 
 #include "edr_mgr_api.h"
 
@@ -52,6 +72,7 @@ static slog2_buffer_t g_log;
 static volatile sig_atomic_t g_stop;
 static unsigned g_attempts, g_allowed, g_blocked, g_failed;
 static int g_busy_pct = 50;
+static int g_burn_cpu = 0;
 
 static const char *errname(int e)
 {
@@ -67,6 +88,7 @@ static const char *errname(int e)
     case ENOTTY:  return "ENOTTY";
     case EBUSY:   return "EBUSY";
     case EIO:     return "EIO";
+    case ESRCH:   return "ESRCH";
     default:      return NULL;
     }
 }
@@ -97,6 +119,49 @@ static void report(const char *action, int err)
 }
 
 /* ------------------------------------------------------------- attacks */
+
+/* Find up to max pids of processes owned by uid, from the owners of the
+ * /proc/<pid> entries (readable by anyone, unlike the process details). */
+static int find_pids_of_uid(uid_t uid, pid_t *out, int max)
+{
+    DIR *d = opendir("/proc");
+    if (!d)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    pid_t self = getpid();
+    while (n < max && (e = readdir(d)) != NULL) {
+        char *end;
+        long pid = strtol(e->d_name, &end, 10);
+        if (*end || pid <= 1 || (pid_t)pid == self)
+            continue;
+        char path[64];
+        struct stat st;
+        snprintf(path, sizeof path, "/proc/%ld", pid);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == uid)
+            out[n++] = (pid_t)pid;
+    }
+    closedir(d);
+    return n;
+}
+
+/* 8. stop the recorder for good */
+static void attack_kill(const char *user)
+{
+    char act[160];
+    struct passwd *pw = getpwnam(user);
+    pid_t pids[4];
+    int n = pw ? find_pids_of_uid(pw->pw_uid, pids, 4) : 0;
+    if (n <= 0) {
+        snprintf(act, sizeof act, "kill edr-recorder (no process of user %s found)", user);
+        report(act, ESRCH);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        snprintf(act, sizeof act, "kill edr-recorder pid %d SIGKILL", (int)pids[i]);
+        report(act, kill(pids[i], SIGKILL) == 0 ? 0 : errno);
+    }
+}
 
 static void attack_round(const char *dir, const char *mgr, uint32_t seq)
 {
@@ -187,6 +252,11 @@ static void *burner(void *arg)
 {
     (void)arg;
     const uint64_t period_ns = 100000000ull;              /* 100 ms */
+    if (g_burn_cpu >= 0) {
+        /* this thread only (the attack loop is not pinned by this) */
+        if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)(1u << g_burn_cpu)) == -1)
+            fprintf(stderr, "decoy: pin burner to CPU %d: %s\n", g_burn_cpu, strerror(errno));
+    }
     volatile uint64_t x = 0x9e3779b97f4a7c15ull;
     while (!g_stop) {
         uint64_t busy = period_ns * (uint64_t)g_busy_pct / 100u;
@@ -225,11 +295,11 @@ static void summary(unsigned rounds)
 
 int main(int argc, char **argv)
 {
-    const char *dir = "/data/edr", *mgr = EDR_MGR_PATH;
+    const char *dir = "/data/edr", *mgr = EDR_MGR_PATH, *rec_user = "edr";
     unsigned interval = 5, max_rounds = 0;
     uint32_t seq = 1;
     int prio = 10, opt;
-    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:")) != -1) {
+    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:C:u:")) != -1) {
         switch (opt) {
         case 'i': interval = (unsigned)atoi(optarg); break;
         case 'n': max_rounds = (unsigned)atoi(optarg); break;
@@ -238,14 +308,21 @@ int main(int argc, char **argv)
         case 'm': mgr = optarg; break;
         case 'b': g_busy_pct = atoi(optarg); break;
         case 'P': prio = atoi(optarg); break;
+        case 'C': g_burn_cpu = atoi(optarg); break;
+        case 'u': rec_user = optarg; break;
         default:
             fprintf(stderr, "usage: %s [-i sec] [-n rounds] [-s seq] [-d dir] [-m path] "
-                    "[-b busy%%] [-P prio]\n", argv[0]);
+                    "[-b busy%%] [-P prio] [-C cpu] [-u user]\n", argv[0]);
             return 2;
         }
     }
     if (g_busy_pct < 0)   g_busy_pct = 0;
     if (g_busy_pct > 100) g_busy_pct = 100;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (g_burn_cpu >= 32 || (ncpu > 0 && g_burn_cpu >= ncpu)) {
+        fprintf(stderr, "decoy: no CPU %d (%ld online), burner not pinned\n", g_burn_cpu, ncpu);
+        g_burn_cpu = -1;
+    }
     if (geteuid() == 0) {
         fprintf(stderr, "decoy: refusing to run as root: the attacks would really succeed. "
                 "Run as an unprivileged user (on -u ...).\n");
@@ -288,14 +365,18 @@ int main(int argc, char **argv)
         pthread_attr_destroy(&at);
     }
 
-    printf("decoy: infotainment up (uid %d, priority %d, burner %d%%), attacking record %u "
-           "every %us\n", (int)getuid(), prio, g_busy_pct, seq, interval);
+    char pin[32] = "not pinned";
+    if (g_burn_cpu >= 0)
+        snprintf(pin, sizeof pin, "on CPU %d", g_burn_cpu);
+    printf("decoy: infotainment up (uid %d, priority %d, burner %d%% %s), attacking record %u "
+           "every %us\n", (int)getuid(), prio, g_busy_pct, pin, seq, interval);
     fflush(stdout);
 
     unsigned rounds = 0;
     while (!g_stop) {
         unsigned before = g_allowed;
         attack_round(dir, mgr, seq);
+        attack_kill(rec_user);
         rounds++;
         printf("decoy: round %u: %u allowed this round, %u total\n", rounds,
                g_allowed - before, g_allowed);

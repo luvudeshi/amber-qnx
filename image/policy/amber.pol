@@ -91,6 +91,17 @@ allow edrmgr_t self:ability { nonroot pathspace public_channel settypeid:edrmgr_
 allow edrmgr_run_t self:ability { nonroot public_channel };
 
 # ---------------------------------------------------------------------------
+# Signals. No Amber type is granted the "signal" ability, so a restricted
+# type can signal only processes of its own uid (POSIX rule). When the uids
+# differ, procnto asks for the signal ability, and secpol refuses it: the
+# decoy's kill(edr-recorder, SIGKILL) fails with EPERM and secpolgenerate
+# logs "failed to use ability signal:9 as non-root". This language has no
+# rule that names the target's type for signals, so the protection rests on
+# the recorder running as its own uid (edr). An unrestricted type
+# (console_t, root's shell) holds every ability and can signal anything.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
 # Evidence access (the edr class). infot_t is deliberately absent.
 # In open mode these rules bind only the types marked "restricted" in the
 # secpolgenerate config; an unrestricted type (root's shell, the other login
