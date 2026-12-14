@@ -12,9 +12,9 @@
  *
  * Environment:
  *   AMBER_TEL=host:port      telemetry source        (default 127.0.0.1:5555)
- *   AMBER_HTTP=port          dashboard port          (default 8080)
+ *   AMBER_HTTP=port          dashboard port          (default 8563)
  *   AMBER_VERIFY="cmd ..."   command printing edr-verify JSON
- *                            (default: ssh to the QEMU target on port 2222)
+ *                            (default: edr-verify on the QEMU target via host/qemu/target.sh)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -28,9 +28,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.join(HERE, 'dashboard');
 const [TEL_HOST, TEL_PORT] = (process.env.AMBER_TEL || '127.0.0.1:5555').split(':');
-const HTTP_PORT = Number(process.env.AMBER_HTTP || 8080);
+const HTTP_PORT = Number(process.env.AMBER_HTTP || 8563);
 const VERIFY = process.env.AMBER_VERIFY ||
-  'ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=3 root@127.0.0.1 /usr/bin/edr-verify -j';
+  `${path.join(HERE, 'qemu', 'target.sh')} ssh /data/bin/edr-verify -d /data/edr -j`;
 
 /* ---------------- telemetry link ---------------- */
 const clients = new Set();
