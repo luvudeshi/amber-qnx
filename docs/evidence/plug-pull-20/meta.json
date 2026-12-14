@@ -10,7 +10,7 @@
   "fresh_disk_at_start": true,
   "store_newest_seq_at_start": 0,
   "dry_run": false,
-  "git_commit": "8cd335ea77eea7496ce3221c5043615d51451b56",
+  "git_commit": "899f768a1ccbc33790675966f5cf3e4fdb93ecde",
   "finished_utc": "2026-12-14",
   "published_order": 1
 }

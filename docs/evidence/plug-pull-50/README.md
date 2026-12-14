@@ -22,7 +22,7 @@ harness_errors=0
 
 The published copy leaves out each run's kill delay, the campaign seed and the campaign's start and finish times. They stay with the unpublished results.
 
-The recorder now syncs each `commit.log` line after the commit (f93e860), so a cut no longer takes it. The [campaign after that fix](../plug-pull-20-synced-log/) logged a phase-1 verdict in every run.
+The recorder now syncs each `commit.log` line after the commit (9485292), so a cut no longer takes it. The [campaign after that fix](../plug-pull-20-synced-log/) logged a phase-1 verdict in every run.
 
 ## Run it again
 

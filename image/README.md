@@ -183,7 +183,7 @@ To build a secure image:
 - **Unauthenticated simulator command channel.** vehicle-sim takes `scenario <name>` on its telemetry port (all interfaces; QEMU forwards it to the host) without authentication. Anyone who can reach the port can make the recorder seal and lock a fabricated crash, and locked events can never be erased. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no `io_sock_t` channel rule, so the decoy cannot reach it. It serves up to four clients at once.
 - **Denial log.** Denials go to edr-mgr's own slog2 buffer (`denials`, 16 pages), rate limited per client pid, request and reason (the first 3, then at 10, 100, 1000 repeats). Many distinct pids could still rotate it. The `infot_t` channel rule to edr-mgr stays so that the decoy's requests are visibly refused.
 - **iousb** fails under stock open mode ("Permission denied", `io_usb_t` needs `iofunc/exec`); unrelated to Amber.
-- **Power-Safe `/data` and `/data/edr`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder. `commit.log` is a human log: the recorder syncs each line after the record's commit (since f93e860), so a power cut can drop the newest line only if it lands between the record and its line.
+- **Power-Safe `/data` and `/data/edr`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder. `commit.log` is a human log: the recorder syncs each line after the record's commit (since 9485292), so a power cut can drop the newest line only if it lands between the record and its line.
 - Untested on target: `SECPOL=no`, `SLM=no`, `secure`, aarch64.
 
 ## Verified on the x86_64 QEMU VM (SECPOL=open, SLM=yes)

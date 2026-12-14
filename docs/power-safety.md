@@ -38,7 +38,7 @@ One crash produces up to two files on the same hash chain:
 
 The phase-2 file's `prev_hash` is the phase-1 file's hash, and the next event chains to the newest file of this one. So the chain is intact whether or not phase 2 made it to the disk.
 
-The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts. The `commit.log` line is written and synced after the commit, outside the deadline clock. Before f93e860 it was only appended, so a power cut could take the newest line even when the record had survived; now only a cut in the short gap between the record and its line can.
+The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts. The `commit.log` line is written and synced after the commit, outside the deadline clock. Before 9485292 it was only appended, so a power cut could take the newest line even when the record had survived; now only a cut in the short gap between the record and its line can.
 
 If phase 2 fails after phase 1 has committed, the sequence number is still used up: the next event commits as N+1, and the chain continues from the phase-1 file.
 
@@ -117,7 +117,7 @@ All three campaigns ran on the raw `sync=mandatory` disk with a frontal crash. T
 |---|---|---|---|---|---|---|---|---|---|---|
 | [plug-pull-20](evidence/plug-pull-20/) | `commit.log` not synced | 20 | 0 | 0 | 5 | 15 | 15 | 0 | 5 | 0 |
 | [plug-pull-50](evidence/plug-pull-50/) | `commit.log` not synced | 50 | 0 | 0 | 14 | 36 | 39 | 0 | 11 | 0 |
-| [plug-pull-20-synced-log](evidence/plug-pull-20-synced-log/) | `commit.log` synced (f93e860) | 20 | 0 | 0 | 3 | 17 | 20 | 0 | 0 | 0 |
+| [plug-pull-20-synced-log](evidence/plug-pull-20-synced-log/) | `commit.log` synced (9485292) | 20 | 0 | 0 | 3 | 17 | 20 | 0 | 0 | 0 |
 
 - After every one of the 90 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
 - Each record was either whole or not there at all. No run ended with a torn or rejected file.

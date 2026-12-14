@@ -1,6 +1,6 @@
 # Plug-pull campaign: 20 runs, commit.log synced
 
-20 power cuts during a frontal crash, on the raw evidence disk (qnx6, mounted `sync=mandatory,icheck=enable`; QEMU drive `format=raw,cache=directsync,aio=threads`). This is the first campaign with the recorder that syncs each `commit.log` line after the commit (f93e860). It continued the record chain already on the disk (newest seq 57 at the start), so its records are seq 58 to 77.
+20 power cuts during a frontal crash, on the raw evidence disk (qnx6, mounted `sync=mandatory,icheck=enable`; QEMU drive `format=raw,cache=directsync,aio=threads`). This is the first campaign with the recorder that syncs each `commit.log` line after the commit (9485292). It continued the record chain already on the disk (newest seq 57 at the start), so its records are seq 58 to 77.
 
 ```
 runs=20 corrupt=0 absent=0 pre_only=3 full=17 phase1_on_time=20 phase1_late=0 phase1_none=0

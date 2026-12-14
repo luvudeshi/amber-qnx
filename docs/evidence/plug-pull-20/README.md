@@ -20,11 +20,11 @@ harness_errors=0
 | `runs.csv` | One row per run: verdict, phase-1 result from `commit.log`, the phase-1 verdict printed on the console, the record's seq, the boot check result, and how the scenario was started |
 | `meta.json` | Scenario, disk, drive flags and finish date |
 
-`meta.json` names commit 8cd335e: the campaign started a moment before `host/qemu/campaign.sh` was committed in edc5bfc, and the script was not changed in between.
+`meta.json` names commit 899f768: the campaign started a moment before `host/qemu/campaign.sh` was committed in c2515a9, and the script was not changed in between.
 
 The published copy leaves out each run's kill delay, the campaign seed and the campaign's start and finish times. They stay with the unpublished results.
 
-The recorder now syncs each `commit.log` line after the commit (f93e860), so a cut no longer takes it. The [campaign after that fix](../plug-pull-20-synced-log/) logged a phase-1 verdict in every run.
+The recorder now syncs each `commit.log` line after the commit (9485292), so a cut no longer takes it. The [campaign after that fix](../plug-pull-20-synced-log/) logged a phase-1 verdict in every run.
 
 ## Run it again
 
