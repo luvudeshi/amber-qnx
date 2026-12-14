@@ -1,10 +1,22 @@
   <!-- ===== Amber EDR (image/snippets/slm.amber) =====
-       Order: amber-verify, amber-vehicle-sim, amber-recorder, amber-edr-mgr,
-       amber-decoy. SLM restarts vehicle-sim, the recorder and edr-mgr if
-       they die. With secpol, each runs as its own security type; the
-       user and groups are always explicit so nothing runs as root. -->
-  <SLM:component name="amber-verify">
+       Order: amber-edr-disk, amber-verify, amber-vehicle-sim, amber-recorder,
+       amber-edr-mgr, amber-decoy. SLM restarts vehicle-sim, the recorder and
+       edr-mgr if they die. With secpol, each runs as its own security type;
+       the user and groups are always explicit so nothing but the one-shot
+       disk mount runs as root. -->
+  <!-- Mounts the raw evidence disk on /data/edr (sync=mandatory,
+       icheck=enable) before anything opens it. Never formats; on failure it
+       says so on the console and /data/edr stays absent. Root, with the
+       same type as the platform's own root-fs mount (slm_t): mount needs it. -->
+  <SLM:component name="amber-edr-disk">
     <SLM:depend state="stateless">root-fs</SLM:depend>
+    <SLM:depend state="stateless">pipe</SLM:depend>
+    <SLM:command>__AMBER_BIN__/amber-edr-mount</SLM:command>
+    SLMTYPE_P(slm_t)
+    <SLM:waitfor wait="exit" />
+  </SLM:component>
+  <SLM:component name="amber-verify">
+    <SLM:depend state="stateless">amber-edr-disk</SLM:depend>
     <!-- the script uses a pipe: without pipe(1) running /bin/sh fails with
          "can't create pipe" on the first boot attempt -->
     <SLM:depend state="stateless">pipe</SLM:depend>
@@ -26,7 +38,9 @@
   </SLM:component>
   <SLM:component name="amber-recorder">
     <SLM:depend state="stateless">amber-vehicle-sim</SLM:depend>
-    <SLM:command>__AMBER_BIN__/edr-recorder</SLM:command>
+    <!-- amber-recorder-start refuses to start the recorder (and says so on
+         the console) unless /data/edr is the mounted evidence disk -->
+    <SLM:command>__AMBER_BIN__/amber-recorder-start</SLM:command>
     <SLM:args>-d __AMBER_EDR_DIR__</SLM:args>
     <SLM:user>__AMBER_EDR_ID__:__AMBER_EDR_ID__</SLM:user>
     <SLM:groups>__AMBER_EDR_ID__,__AMBER_VBUS_GID__</SLM:groups>

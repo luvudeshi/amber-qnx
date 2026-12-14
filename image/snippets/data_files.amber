@@ -1,11 +1,15 @@
 #############################################
 ### Amber EDR (image/snippets/data_files.amber)
 #############################################
-# Evidence directory: only the recorder (user edr) writes it; group edr
-# (edr-mgr) may read the sealed records and the pinned public key; nobody
-# else (the infotainment decoy included) can even list it. The signing key
-# (.key) is created 0400 by the recorder, so edr-mgr cannot read it either.
-[uid=__AMBER_EDR_ID__ gid=__AMBER_EDR_ID__ type=dir dperms=0750] edr
+# Evidence directory: /data/edr is NOT created on this partition. It is the
+# mount point of the raw evidence disk (amber-edr-mount in
+# system_files.amber), whose root directory is edr:edr 0750 (mkqnx6fs -R in
+# host/qemu/provision-edr-disk.sh): only the recorder (user edr) writes it;
+# group edr (edr-mgr) may read the sealed records and the pinned public key;
+# nobody else (the infotainment decoy included) can even list it. The
+# signing key (.key) is created 0400 by the recorder, so edr-mgr cannot read
+# it either. With no directory underneath, a failed mount leaves /data/edr
+# absent instead of silently falling back to this partition.
 
 # Compatibility links: host tools (host/server.mjs) run /data/bin/edr-verify.
 [uid=0 gid=0 type=dir dperms=0755] bin

@@ -1,5 +1,7 @@
 #define __AMBER_BIN__ /system/bin
 #define __AMBER_EDR_DIR__ /data/edr
+#define __AMBER_EDR_DEV__ /dev/hd1
+#define __AMBER_EDR_MOUNT_OPTS__ sync=mandatory,icheck=enable
 #define __AMBER_TELEMETRY_PORT__ 5555
 #define __AMBER_SECPOL_ENV__ SECPOL_edr_read_GID=__AMBER_READ_GID__ SECPOL_edr_export_GID=__AMBER_READ_GID__ SECPOL_edr_erase_GID=__AMBER_MAINT_GID__
 #if defined(OPT_SECPOL_no)

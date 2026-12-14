@@ -14,10 +14,128 @@
 [uid=0 gid=0 perms=0755 -optional] bin/edr-ctl=__AMBER_HOST_BIN__/edr-ctl
 #endif
 
+# The raw evidence disk (__AMBER_EDR_DEV__, the second disk that
+# host/qemu/run.sh attaches) holds /data/edr. The scripts below never format
+# it: host/qemu/provision-edr-disk.sh does that once. A disk that does not
+# check or mount after a power cut is a failure to report, not to repair.
+# No braces in these scripts: a closing brace ends an inline file.
+
+# amber-edr-check: exits 0 only if /data/edr is the evidence disk itself
+# (qnx6 from __AMBER_EDR_DEV__, mounted on that path, sync=mandatory and
+# icheck=enable). Otherwise it prints the reason and exits 1. Any user may
+# run it (it only calls df).
+[uid=0 gid=0 perms=0755] bin/amber-edr-check = {
+#!/bin/sh
+dir=__AMBER_EDR_DIR__
+dev=__AMBER_EDR_DEV__
+df -g $dir 2>/dev/null | (
+    read -r d m rest
+    t=
+    o=
+    while read -r k a b; do
+        case $k in
+        Type) t=$b ;;
+        Option:) o=$a; break ;;
+        esac
+    done
+    if [ -z "$d" ]; then
+        echo "$dir does not exist: the evidence disk is not mounted"
+        exit 1
+    fi
+    if [ "$m" != "$dir/" ]; then
+        echo "$dir is not a mount point (it is on $d, mounted at $m)"
+        exit 1
+    fi
+    if [ "$d" != "$dev" ] || [ "$t" != qnx6 ]; then
+        echo "$dir is $d ($t), not the evidence disk $dev (qnx6)"
+        exit 1
+    fi
+    case ",$o," in
+    *,sync=mandatory,*) ;;
+    *) echo "$dir is mounted without sync=mandatory (options: $o)"; exit 1 ;;
+    esac
+    case ",$o," in
+    *,icheck=enable,*) ;;
+    *) echo "$dir is mounted without icheck=enable (options: $o)"; exit 1 ;;
+    esac
+    exit 0
+)
+}
+
+# amber-edr-mount: runs once at boot, as root, before anything opens
+# /data/edr. Checks the evidence disk with chkqnx6fs (check only, no
+# repair), then mounts it. On any failure it says so on the console and
+# leaves /data/edr absent, so the recorder refuses to start.
+[uid=0 gid=0 perms=0700] bin/amber-edr-mount = {
+#!/bin/sh
+dir=__AMBER_EDR_DIR__
+dev=__AMBER_EDR_DEV__
+opts=__AMBER_EDR_MOUNT_OPTS__
+fail() (
+    echo "amber-edr-disk: ERROR: $1"
+    echo "amber-edr-disk: ERROR: $dir is NOT mounted. The recorder will not start."
+    echo "amber-edr-disk: ERROR: nothing was formatted or repaired; the disk is untouched."
+)
+echo "amber-edr-disk: checking $dev"
+if ! waitfor $dev 10 >/dev/null 2>&1; then
+    fail "no evidence disk $dev (host/qemu/run.sh attaches edr-raw.img; host/qemu/provision-edr-disk.sh creates it)"
+    exit 1
+fi
+if mount | grep -q "^$dev on "; then
+    fail "$dev is already mounted"
+    exit 1
+fi
+out=`chkqnx6fs -v $dev 2>&1`
+rc=$?
+echo "$out" | while read -r line; do
+    [ -n "$line" ] && echo "amber-edr-disk: chkqnx6fs: $line"
+done
+if [ $rc -ne 0 ]; then
+    fail "chkqnx6fs $dev failed (exit $rc)"
+    exit 1
+fi
+if ! mount -t qnx6 -o $opts $dev $dir; then
+    fail "mount -t qnx6 -o $opts $dev $dir failed"
+    exit 1
+fi
+why=`__AMBER_BIN__/amber-edr-check`
+if [ $? -ne 0 ]; then
+    fail "$why"
+    umount $dir
+    exit 1
+fi
+perm=`ls -ld $dir`
+case "$perm" in
+drwxr-x---*" edr"*" edr "*) ;;
+*) echo "amber-edr-disk: WARNING: $dir is not edr:edr 0750: $perm" ;;
+esac
+echo "amber-edr-disk: mounted $dev on $dir (qnx6, $opts)"
+exit 0
+}
+
+# amber-recorder-start: starts edr-recorder only when /data/edr is the
+# evidence disk, so the recorder never writes anywhere else. Same user,
+# groups, type and CPU as the recorder (exec keeps them).
+[uid=0 gid=0 perms=0755] bin/amber-recorder-start = {
+#!/bin/sh
+why=`__AMBER_BIN__/amber-edr-check`
+if [ $? -ne 0 ]; then
+    echo "edr-recorder: ERROR: refusing to start: $why"
+    sleep 30
+    exit 1
+fi
+exec __AMBER_BIN__/edr-recorder "$@"
+}
+
 # Boot-time evidence check. Runs as user edr before the recorder starts.
 # Always exits 0 so the recorder still starts; the verdict goes to the console.
 [uid=0 gid=0 perms=0755] bin/amber-boot-verify = {
 #!/bin/sh
+why=`__AMBER_BIN__/amber-edr-check`
+if [ $? -ne 0 ]; then
+    echo "amber-verify: FAIL (evidence disk): $why"
+    exit 0
+fi
 echo amber-verify: checking __AMBER_EDR_DIR__
 out=`__AMBER_BIN__/edr-verify -c -d __AMBER_EDR_DIR__ 2>&1`
 rc=$?

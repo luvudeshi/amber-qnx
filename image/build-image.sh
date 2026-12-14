@@ -15,7 +15,18 @@
 #      glob, and a UTF-8 collation puts SLM before secpolpush).
 #   4. checks the generated build files (boot order, components, config).
 #
+# Evidence disk: /data/edr is NOT on the mkqnximage vmdk. It is a second,
+# raw disk, <vm-dir>/edr-raw.img (/dev/hd1 on the target, attached by
+# host/qemu/run.sh with format=raw,cache=directsync,aio=threads), formatted
+# once with mkqnx6fs -I crc32 by host/qemu/provision-edr-disk.sh. The image
+# mounts it at boot (SLM component amber-edr-disk, before amber-verify and the
+# recorder) with  mount -t qnx6 -o sync=mandatory,icheck=enable /dev/hd1
+# /data/edr. It never formats it; if the check or the mount fails, the console
+# says so and the recorder refuses to start. This script does not touch the
+# evidence disk, so a rebuild keeps the records.
+#
 # Boot the result with:  host/qemu/run.sh <vm-dir>   (one VM at a time)
+# First build only:      host/qemu/provision-edr-disk.sh <vm-dir>
 #
 # Environment knobs (default in brackets):
 #   SECPOL=open|develop|secure|no   [open]   see image/README.md
@@ -29,7 +40,7 @@
 #   MKQNXIMAGE_ARGS="..."            extra mkqnximage options
 #   AMBER_CONTAINER=<name>           [amber-qnx-build]
 #
-# Rebuilding wipes the image's /data partition (records included).
+# Rebuilding wipes the image's /data partition (but not the evidence disk).
 #
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
@@ -143,14 +154,22 @@ fail=0
 check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
 check "disk image built"            "[ -s '$VM/output/disk-qemu.vmdk' ]"
 check "Amber binaries in /system"    "grep -q 'bin/edr-recorder=$ROOT/$OUT/edr-recorder' '$B/system.build'"
-check "/data/edr owned by edr, 0750" "grep -q 'uid=60 gid=60 type=dir dperms=0750\] edr' '$B/data.build'"
+# /data/edr must not exist on the vmdk: it is only the evidence disk's mount point
+check "/data/edr is not on the /data partition" "! grep -q '\] *edr\$' '$B/data.build'"
+check "evidence disk scripts in /system" \
+    "grep -q 'bin/amber-edr-mount' '$B/system.build' && grep -q 'bin/amber-recorder-start' '$B/system.build'"
 check "service accounts in passwd"   "grep -q '^edr:x:60:60:' '$B/passwd'"
 if [ "$SLM" = yes ]; then
     check "SLM starts amber-recorder" "grep -q 'name=\"amber-recorder\"' '$B/slm.cfg'"
+    # the evidence disk is mounted before amber-verify and the recorder touch /data/edr
+    check "SLM mounts the evidence disk first" \
+        "awk '/name=\"amber-edr-disk\"/{c=1} c && /amber-edr-mount/{m=1} /name=\"amber-verify\"/{v=1} v && /<SLM:depend[^>]*>amber-edr-disk</{d=1} END{exit !(m && d)}' '$B/slm.cfg'"
+    check "SLM starts the recorder through amber-recorder-start" "grep -q 'amber-recorder-start' '$B/slm.cfg'"
     [ $HAVE_MGR = 1 ] && check "SLM starts amber-edr-mgr" "grep -q 'name=\"amber-edr-mgr\"' '$B/slm.cfg'"
     [ $HAVE_DECOY = 1 ] && check "SLM starts amber-decoy" "grep -q 'name=\"amber-decoy\"' '$B/slm.cfg'"
 else
-    check "post_startup.sh starts edr-recorder" "grep -q edr-recorder '$B/post_startup.sh'"
+    check "post_startup.sh mounts the evidence disk" "grep -q amber-edr-mount '$B/post_startup.sh'"
+    check "post_startup.sh starts edr-recorder" "grep -q amber-recorder-start '$B/post_startup.sh'"
 fi
 if [ "$SECPOL" != no ]; then
     check "policy compiled" "[ -s '$B/secpol.bin' ]"
@@ -173,5 +192,11 @@ fi
 
 echo
 say "Image ready: $VM (SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY edr-ctl=$HAVE_CTL)"
+if [ ! -f "$VM/edr-raw.img" ]; then
+    echo "    evidence disk: none yet. Create and format it once (boots the VM):"
+    echo "           host/qemu/provision-edr-disk.sh $VM"
+else
+    echo "    evidence disk: $VM/edr-raw.img (kept; not formatted by this script)"
+fi
 echo "    boot:  host/qemu/run.sh $VM      (kill any other running QEMU first)"
 echo "    shell: host/qemu/target.sh ssh"

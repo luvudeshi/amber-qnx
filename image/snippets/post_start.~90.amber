@@ -3,10 +3,11 @@
 ### Amber EDR (image/snippets/post_start.~90.amber)
 ### Without SLM: same order, users and types as slm.amber, no restarts.
 #############################################
+__AMBER_BIN__/amber-edr-mount
 on -u __AMBER_EDR_ID__:__AMBER_EDR_ID__ SUBST_P(-T edr_t) __AMBER_BIN__/amber-boot-verify
 on -u __AMBER_SIM_ID__:__AMBER_VBUS_GID__ SUBST_P(-T sim_t) __AMBER_BIN__/amber-vsim -p __AMBER_TELEMETRY_PORT__ &
 waitfor /dev/shmem/amber_vbus 10
-on -u __AMBER_EDR_ID__:__AMBER_EDR_ID__,__AMBER_VBUS_GID__ -C 0 SUBST_P(-T edr_t) AMBER_ON_ABLE(mem_lock) __AMBER_BIN__/edr-recorder -d __AMBER_EDR_DIR__ &
+on -u __AMBER_EDR_ID__:__AMBER_EDR_ID__,__AMBER_VBUS_GID__ -C 0 SUBST_P(-T edr_t) AMBER_ON_ABLE(mem_lock) __AMBER_BIN__/amber-recorder-start -d __AMBER_EDR_DIR__ &
 waitfor __AMBER_EDR_DIR__/pubkey 10
 #if defined(__AMBER_HAVE_EDR_MGR__)
 on -u __AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__,__AMBER_EDR_ID__ SUBST_P(-T edrmgr_t) AMBER_ON_ABLE(pathspace) -e SECPOL_edr_read_GID=__AMBER_READ_GID__ -e SECPOL_edr_export_GID=__AMBER_READ_GID__ -e SECPOL_edr_erase_GID=__AMBER_MAINT_GID__ __AMBER_BIN__/edr-mgr -r __AMBER_READ_GID__ -M __AMBER_MAINT_GID__ &
