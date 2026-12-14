@@ -117,3 +117,15 @@ To build a secure image:
 - `cat /dev/secpolgenerate/errors`: shows what restricted types were refused (normally only `infot_t`). If it was refused a channel it needs (for example a platform channel typed `<t>__run`), add an `allow infot_t <t>:channel connect;` rule.
 - `ls -l /dev/shmem/amber_vbus`: should be `rw-rw----` `vsim:vbus`. `ls -ld /data/edr`: should be `drwxr-x---` `edr:edr`.
 - As root over ssh: `cat /dev/edr/list` and `edr-ctl list` work. `edrmaint_t` is the only type allowed to erase, and a locked record is still refused (see the demo above). `host/server.mjs` still reads records through `/data/bin/edr-verify`.
+
+## Verified on the x86_64 QEMU VM (SECPOL=open, SLM=yes)
+
+- Boot: `amber-verify: PASS`, then vehicle-sim (`sim_t`, 62:64, 20f), edr-recorder (`edr_t`, 60:60, 63f), edr-mgr (`edrmgr_run_t`, 61:61) and the decoy (`infot_t`, 63:63, 10r) all running; no rule for an Amber type in `/dev/secpolgenerate/policy`.
+- Crashes sent through the dashboard (`POST /api/scenario`) produce records that verify; each was committed within our own 150 ms deadline (recorder log line).
+- `/dev/edr/list` lists them; `investigator_t` export and root `cat /dev/edr/<seq>` are byte-identical to the files and verify with `edr-verify`.
+- Decoy: 8 attempts per round, all blocked (4x `EACCES` by file/shm permissions, 4x `EPERM` by edr-mgr's `edr:read` check), 0 allowed; denials in `slog2info -b edr_mgr` and `slog2info -b decoy`.
+- Erase: `investigator_t` → `EPERM` (no `edr:erase`); `edrmaint_t` → `EPERM` on a locked record, `EROFS` on an unlocked one (maintenance mode off).
+- `slay -9` of vehicle-sim, edr-recorder or edr-mgr: SLM restarts it and a new crash is recorded.
+- Power cut (kill QEMU) and reboot: all records persist and the boot check passes.
+
+Note: vehicle-sim serves one telemetry client at a time, so while the dashboard (`host/server.mjs`) is connected to port 5555, send scenarios through the dashboard rather than a second TCP client.
