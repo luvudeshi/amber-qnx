@@ -229,9 +229,11 @@ button.quiet:hover { background: var(--plaster); }
 .table-twin th { font-weight: 600; color: var(--ink-2); }
 .table-twin div { max-height: 280px; overflow: auto; }
 
-.counters { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 16px; margin: 24px 0 0; border-top: 1px solid var(--rule); padding-top: 16px; }
+.counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 24px 0 0; border-top: 1px solid var(--rule); padding-top: 16px; }
 .counters div { display: grid; grid-template-rows: 1fr auto; }
 .counters div[hidden] { display: none; }
+.counters div.wide { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; border-top: 1px solid var(--grid); padding-top: 10px; }
+.counters div.wide dd { margin: 0; font-size: 24px; }
 .counters dt { color: var(--ink-2); font-size: 13px; line-height: 1.3; }
 .counters dd { margin: 6px 0 0; font-size: 36px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .counters dd.bad { color: var(--bad); }
