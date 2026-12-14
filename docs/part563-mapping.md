@@ -2,7 +2,7 @@
 
 US 49 CFR Part 563 sets out what an event data recorder in a light vehicle must record when it records anything, and how. The December 2024 amendment lengthens the pre-crash window of the timed elements (speed, accelerator, brake and the others) to 20 s and raises their sample rate to 10 Hz.
 
-This page maps each element to where Amber keeps it, and says plainly what is missing or simplified. Every value comes from the simulated car ([`src/common/scenario.c`](../src/common/scenario.c)). Starting a scenario sets the car's speed at once (for example from 0 or 100 km/h straight to 90 km/h for the frontal crash), so a record whose 20 s window reaches back before the scenario started shows a step in speed that no real car could make. What Amber does for real is record those signals, seal them and keep them safe.
+This page maps each element to where Amber keeps it, and says plainly what is missing or simplified. Every value comes from the simulated car ([`src/common/scenario.c`](../src/common/scenario.c)). From standstill, or after a crash, starting a scenario sets the car's speed at once (from 0 straight to 90 km/h for the frontal crash, like a run-up on a test track), so a record whose 20 s window reaches back before that start shows a step in speed that no real car could make. A car that is already moving keeps its speed and eases to the new one (highway, then frontal, goes smoothly from 100 to 90 km/h). What Amber does for real is record those signals, seal them and keep them safe.
 
 The record layout is [`edr_record_t`](../src/common/edr_record.h) (fixed size, 19,916 bytes). Each sample is an [`edr_sample_t`](../src/common/edr_types.h) of 28 bytes. A record holds two pre-crash windows:
 

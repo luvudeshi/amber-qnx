@@ -7,7 +7,9 @@
  * Phase 1 is sealed at the trigger and must hit the disk within
  * EDR_PHASE1_DEADLINE_MS. Phase 2 is sealed only if the 250 ms pulse finishes.
  *
- * The recorder does no networking and no dynamic allocation in its loop.
+ * The recorder does no networking and allocates no memory of its own in its
+ * loop: the rings and the record are static, and the commit.log line is
+ * written with open/write from a stack buffer.
  *
  * Usage: edr-recorder [-d dir] [-P priority]
  *
@@ -105,19 +107,23 @@ static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
     /* Human log; the evidence is the record itself. Synced after the commit
      * (outside the deadline clock) so a power cut right after a record does not
      * lose its line, which the plug-pull scorer reads. */
-    char path[512];
+    /* open/write from a stack buffer, not stdio: no FILE is allocated */
+    char path[512], line[160];
     snprintf(path, sizeof path, "%s/commit.log", dir);
-    FILE *f = fopen(path, "a");
-    if (f) {
-        const char *result = rc ? "FAILED" : phase == EDR_PHASE_PRE
-            ? (on_time ? "ON_TIME" : "LATE") : "OK";
-        fprintf(f, "seq=%u phase=%s commit_us=%u deadline_ms=%u result=%s\n",
-                seq, phase == EDR_PHASE_PRE ? "pre" : "full", us,
-                EDR_PHASE1_DEADLINE_MS, result);
-        if (fflush(f) == 0)
-            fsync(fileno(f));
-        fclose(f);
-    }
+    const char *result = rc ? "FAILED" : phase == EDR_PHASE_PRE
+        ? (on_time ? "ON_TIME" : "LATE") : "OK";
+    int n = snprintf(line, sizeof line,
+                     "seq=%u phase=%s commit_us=%u deadline_ms=%u result=%s\n",
+                     seq, phase == EDR_PHASE_PRE ? "pre" : "full", us,
+                     EDR_PHASE1_DEADLINE_MS, result);
+    if (n <= 0 || (size_t)n >= sizeof line)
+        return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    if (write(fd, line, (size_t)n) == (ssize_t)n)
+        fsync(fd);
+    close(fd);
 }
 
 int main(int argc, char **argv)

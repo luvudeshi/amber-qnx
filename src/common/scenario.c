@@ -58,9 +58,16 @@ void vehicle_set_scenario(vehicle_t *v, scenario_id_t id)
 {
     if (id >= SCN_COUNT)
         id = SCN_IDLE;
+    /* A car that is already moving keeps its speed, and the speed controller in
+     * vehicle_step() brings it to the new scenario's speed (at most 0.2 g up,
+     * 0.15 g down), so going from highway to frontal is not a jump in one sample.
+     * From standstill or after a crash the scenario starts at its own speed, as
+     * on a test track with a run-up. */
+    int moving = !v->crashed && v->speed_kmh > 0.5f;
     v->id = id;
     v->start_ms = v->t_ms;
-    v->speed_kmh = DEFS[id].start_kmh;
+    if (!moving || DEFS[id].start_kmh <= 0.0f)
+        v->speed_kmh = DEFS[id].start_kmh;
     v->crashed = 0;
     v->pulse_active = 0;
     v->pulse_start_ms = 0;   /* 0 = no impact/jolt pulse yet in this scenario */
