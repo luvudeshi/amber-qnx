@@ -1,6 +1,6 @@
 # Amber architecture
 
-Amber is five small QNX programs plus host tools. The parts that must never miss a deadline (the recorder and the simulated car) share nothing with the rest except one shared-memory region. Everything else, from the evidence server to the dashboard, can fail or misbehave without touching the record.
+Amber is six small QNX programs, a few boot scripts and host tools. The parts that must never miss a deadline (the recorder and the simulated car) share nothing with the rest except one shared-memory region. Everything else, from the evidence server to the dashboard, can fail or misbehave without touching the record.
 
 ## Processes on the target
 
@@ -10,12 +10,14 @@ Amber is five small QNX programs plus host tools. The parts that must never miss
 | [`edr-recorder`](../src/edr-recorder/main.c) | `SCHED_FIFO` 63 (the highest priority a non-root process may use by default), `mlockall()`, pinned to CPU 0 | `edr` (60), groups `edr`, `vbus`, type `edr_t` | Drains the bus every 10 ms, keeps the pre-crash rings, detects the event, seals and commits the two record files. No networking, no allocation in the loop. |
 | [`edr-verify`](../src/edr-verify/main.c) | Default, once at boot (`amber-verify` SLM component) | `edr` (60), type `edr_t` | Removes interrupted commits (`.tmp`), checks every file, signature and chain link, prints the verdict on the console. Also used by the host tools (`-j`). |
 | [`edr-mgr`](../src/edr-mgr/main.c) | Default (single-threaded resource manager) | `edrmgr` (61), groups `edrmgr`, `edr`; type `edrmgr_t`, then `edrmgr_run_t` | The only sanctioned way to read evidence: a read-only resource manager at `/dev/edr` that checks every request against the custom secpol class `edr { read export erase }`. |
-| [`decoy-infotainment`](../src/decoy-infotainment/main.c) | `SCHED_RR` 10, pinned to CPU 0, a CPU burner thread at 50 % duty | `infot` (63), type `infot_t` | A stand-in for a compromised infotainment app on the same ECU. Every 5 s it tries to delete, alter, steal or spoof evidence. Every attempt must fail. |
+| [`decoy-infotainment`](../src/decoy-infotainment/main.c) | `SCHED_RR` 10, pinned to CPU 0 (SLM runmask, and the burner thread pins itself with `ThreadCtl(_NTO_TCTL_RUNMASK)`), a CPU burner thread at 50 % duty | `infot` (63), type `infot_t` | A stand-in for a compromised infotainment app on the same ECU. Every 5 s it makes 9 attempts to delete, alter, steal or spoof evidence, and to kill `edr-recorder` with `SIGKILL`. Every attempt must fail. |
 | [`edr-ctl`](../src/edr-ctl/main.c) | Command line | Whoever runs it (`on -T <type> -u <user>`) | Client of `/dev/edr`: `list`, `info`, `export`, `erase`. |
 
 The start order, users, groups, types, CPU masks and restart rules come from the SLM configuration in [`image/snippets/slm.amber`](../image/snippets/slm.amber). [`image/snippets/post_start.~90.amber`](../image/snippets/post_start.~90.amber) gives the same order without SLM (`SLM=no`). See [`image/README.md`](../image/README.md) for the full table.
 
-<!-- TODO(integrate): if the decoy kill attempt or extra CPU pinning lands (another agent's work), add the decoy's kill of edr-recorder here and confirm the CPU masks against image/snippets/slm.amber. -->
+Before any of these, a root one-shot SLM component, `amber-edr-disk`, checks and mounts the raw evidence disk on `/data/edr` (see [section 9](#9-slm-system-launch-and-monitor)).
+
+CPU masks, as set in `slm.amber` and checked with `pidin rmasks` on the target: `edr-recorder` and both decoy threads run with runmask `0x1` (CPU 0 only) on a 2-CPU VM (`-smp 2`). The other components are not pinned. The decoy's kill attempt finds the recorder by the owner of its `/proc/<pid>` entry and gets `EPERM`: `infot_t` has no `signal` ability (see [security.md](security.md#killing-the-recorder)).
 
 ## Data flow
 
@@ -25,7 +27,7 @@ flowchart LR
     VS["vehicle-sim<br/>FIFO 20, 100 Hz pulse loop"]
     BUS[("/dev/shmem/amber_vbus<br/>256-sample ring + seqlock status")]
     REC["edr-recorder<br/>FIFO 63, mlockall, CPU 0"]
-    STORE[("/data/edr on fs-qnx6<br/>event_N_pre.edr, event_N_full.edr")]
+    STORE[("/data/edr: raw disk /dev/hd1, fs-qnx6<br/>sync=mandatory, icheck=enable<br/>event_N_pre.edr, event_N_full.edr")]
     VER["edr-verify -c<br/>(once at boot)"]
     MGR["edr-mgr<br/>/dev/edr resource manager"]
     CTL["edr-ctl"]
@@ -40,6 +42,7 @@ flowchart LR
     DEC -. "EPERM from the edr class" .-> MGR
     DEC -. "EACCES from file modes" .-> STORE
     DEC -. "EACCES from shm mode" .-> BUS
+    DEC -. "EPERM: no signal ability" .-> REC
   end
   VS -- "TCP 5555, JSON lines" --> SRV["host/server.mjs"]
   SRV -- "ssh: edr-verify -j" --> STORE
@@ -115,9 +118,12 @@ The recorder itself also removes `.tmp` leftovers when it starts, then continues
 
 ### 9. SLM (System Launch and Monitor)
 
-[`image/snippets/slm.amber`](../image/snippets/slm.amber) declares five components with dependencies: `amber-verify` (runs once), then `amber-vehicle-sim`, `amber-recorder`, `amber-edr-mgr` and `amber-decoy`. Each one waits for the previous one to be really ready: the shared-memory object, then `/data/edr/pubkey` (written before the recorder arms), then `/dev/edr`. SLM restarts the simulator, the recorder and edr-mgr if they die (`<SLM:repair>restart</SLM:repair>`). Each component has an explicit user, groups and secpol type, so nothing Amber runs is root.
+[`image/snippets/slm.amber`](../image/snippets/slm.amber) declares six components with dependencies: `amber-edr-disk` and `amber-verify` (each runs once), then `amber-vehicle-sim`, `amber-recorder`, `amber-edr-mgr` and `amber-decoy`. Each one waits for the previous one to be really ready: the disk mounted, the boot check done, the shared-memory object, then `/data/edr/pubkey` (written before the recorder arms), then `/dev/edr`. SLM restarts the simulator, the recorder and edr-mgr if they die (`<SLM:repair>restart</SLM:repair>`).
 
-<!-- TODO(integrate): when the raw evidence disk lands, add the root one-shot component that mounts it on /data/edr before amber-verify (amber-edr-disk / amber-edr-mount in image/snippets/slm.amber), the recorder start wrapper that refuses to start unless /data/edr is the mounted evidence disk, and adjust "nothing Amber runs is root" accordingly. -->
+- **`amber-edr-disk`** runs `amber-edr-mount` as root with secpol type `slm_t` (the same type as the platform's own root-fs mount; `mount` needs it). It waits for `/dev/hd1`, runs `chkqnx6fs -v` (check only, never repair), then `mount -t qnx6 -o sync=mandatory,icheck=enable /dev/hd1 /data/edr`, and confirms the mount with `df -g`. It never formats. On any failure it prints `amber-edr-disk: ERROR ...` on the console and exits 1, so `/data/edr` does not exist and nothing after it starts.
+- **`amber-recorder`** starts through `amber-recorder-start`, which runs `amber-edr-check` (qnx6, from `/dev/hd1`, mounted on `/data/edr` itself, with both options) and only then `exec`s `edr-recorder`. `amber-boot-verify` runs the same check first.
+
+Every other component has an explicit user, groups and secpol type, so the disk mount is the only Amber step that runs as root.
 
 ## Host side
 
@@ -141,8 +147,9 @@ The recorder itself also removes `.tmp` leftovers when it starts, then continues
 | `edr-mgr` dies | SLM restarts it. Evidence is unaffected: edr-mgr never writes it. |
 | Recorder falls behind the bus | It skips to the newest data and adds the lost samples to `samples_overrun`, which the dashboard shows. |
 | A commit fails (`EIO`, `ENOSPC` after the reserve, ...) | `commits_failed` goes up, the recorder logs it, re-arms after a 1 s hold-off. |
+| Evidence disk missing, unformatted or failing `chkqnx6fs` | `amber-edr-disk` prints `amber-edr-disk: ERROR ...` on the console and exits 1. `/data/edr` does not exist, `amber-verify` and the recorder do not start, nothing is formatted or repaired. Checked on the target with a zero-filled disk. |
 | Evidence partition full | The space reserve gives back three records' worth and the commit is retried once. |
 | A record fails verification at boot | The console says `amber-verify: FAIL`, the recorder starts anyway, `/dev/edr/list` shows the failing status, and the AI reader refuses that record. |
 | The decoy app attacks | Each attempt is refused by file permissions (`EACCES`) or by edr-mgr's secpol check (`EPERM`), and logged. See [security.md](security.md). |
 
-Known gap: if a phase-2 commit fails after phase 1 succeeded, the recorder does not advance its sequence number, so the next event tries the same number and fails with `EEXIST` until the recorder restarts. <!-- TODO(integrate): remove this paragraph once src/common/recorder.c advances next_seq after a failed phase-2 commit. -->
+If a phase-2 commit fails after phase 1 succeeded, the sequence number is still used up: the recorder advances it as soon as `event_N_pre.edr` exists, so the next event commits as N+1 and the chain continues from the phase-1 file. A host test (`tests/test_pipeline.c`) makes the store read-only between the two phases and checks this.

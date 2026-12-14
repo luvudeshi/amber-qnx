@@ -114,7 +114,7 @@ export const PHASE1 = {
 /**
  * The disk the campaign ran on, in plain words.
  * honest: true for the raw sync=mandatory disk, false for the boot image's
- * vmdk (sync=optional), null when the description doesn't say.
+ * vmdk (or a disk described as sync=optional), null when the description doesn't say.
  */
 export function describeDisk(disk, drive) {
   const d = `${disk || ''} ${drive || ''}`.toLowerCase();
@@ -126,6 +126,6 @@ export function describeDisk(disk, drive) {
     const through = /directsync/.test(d) ? ', with every write passed straight through to the host file' : '';
     return { text: `A separate raw disk image, mounted sync=mandatory${through}.`, honest: true };
   }
-  if (optional) return { text: 'The boot image’s own disk, mounted sync=optional. A pass on this disk doesn’t prove the file system survives a power cut; that needs the raw disk mounted sync=mandatory.', honest: false };
+  if (optional) return { text: 'The boot image’s own vmdk disk, not the raw evidence disk. A pass on it doesn’t prove the file system survives a power cut; that needs the raw disk mounted sync=mandatory.', honest: false };
   return { text: `Disk: ${disk || drive}.`, honest: null };
 }

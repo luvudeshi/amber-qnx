@@ -18,6 +18,7 @@ The image-level details (accounts, the secpolgenerate config, the full demo tabl
 | Forge evidence | read the device signing key `/data/edr/.key` |
 | Feed the recorder false data | open the vehicle bus `/amber_vbus` read-write |
 | Steal evidence | read `/dev/edr/1` and `/dev/edr/list` |
+| Stop the recorder | `kill(SIGKILL)` on `edr-recorder` |
 | Starve the recorder | burn CPU on the recorder's core |
 
 **Trusted:** the QNX kernel and process manager, root, the image build, and the recorder itself.
@@ -28,11 +29,11 @@ The image-level details (accounts, the secpolgenerate config, the full demo tabl
 
 ### 1. Separate users and file permissions (POSIX)
 
-Every Amber process runs as its own user ([`image/snippets/uids.amber`](../image/snippets/uids.amber)); nothing runs as root.
+Every Amber process runs as its own user ([`image/snippets/uids.amber`](../image/snippets/uids.amber)). The only Amber step that runs as root is the one-shot boot script that checks and mounts the evidence disk (`amber-edr-mount`); it exits before any Amber program starts.
 
 | Object | Owner and mode | Who gets in |
 |---|---|---|
-| `/data/edr` | `edr:edr` 0750 | The recorder writes; group `edr` (edr-mgr) reads; nobody else can even list it |
+| `/data/edr` (root of the raw evidence disk) | `edr:edr` 0750, set by `mkqnx6fs -R` when the disk is formatted | The recorder writes; group `edr` (edr-mgr) reads; nobody else can even list it |
 | Record files, `pubkey` | 0440 (recorder `umask 027`) | Read-only even for the recorder |
 | `.key` (signing key seed) | 0400, owner `edr` | Only the recorder; edr-mgr cannot read it either |
 | `/dev/shmem/amber_vbus` | `vsim:vbus` 0660 | The simulator and the recorder (group `vbus`) |
@@ -133,6 +134,4 @@ These are stated in full in [`image/README.md`](../image/README.md#known-limitat
 - **The pinned key is not an independent trust anchor.** It is written by the recorder at every start, so whoever gets uid `edr` or root can replace the key and re-sign the chain. A production system would provision the public key read-only in the IFS.
 - **A tombstone proves the chain, not the reason** for the erase.
 - **The simulator's command port is unauthenticated.** Anyone who can reach TCP 5555 can start a scenario and so make the recorder seal (and possibly lock) a crash that did not happen. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no rule to reach the network stack, so the decoy cannot use it.
-- **Shared data partition.** The space reserve covers a few events after the partition fills, not an unlimited number.
-
-<!-- TODO(integrate): once /data/edr is on its own raw disk, replace the shared-partition limitation with what is now true (the decoy can no longer fill the evidence filesystem through /tmp), and check the image/README.md wording matches. -->
+- **Evidence disk size.** `/data/edr` is its own 64 MiB qnx6 disk (`/dev/hd1`), mounted `edr:edr` 0750, so filling `/data` through the world-writable `/tmp` no longer touches it, and only the recorder can write to it. The 16-file space reserve stays for the case where the evidence disk itself fills up; it covers a few events, not an unlimited number.

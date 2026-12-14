@@ -20,7 +20,7 @@ The screenshots were taken with the host-only stack (no QNX target); the tamper 
 ## Key properties
 
 - **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late.
-- **Power-cut safe.** Write to `.tmp`, `fsync`, atomic `rename`, `fsync` the directory, on the QNX Power-Safe filesystem. After a power cut each event is cleanly absent, phase-1 intact or full intact, and the boot check proves which. See [docs/power-safety.md](docs/power-safety.md).
+- **Power-cut safe.** Write to `.tmp`, `fsync`, atomic `rename`, `fsync` the directory, on the QNX Power-Safe filesystem, on a raw evidence disk of its own mounted `sync=mandatory,icheck=enable`. After a power cut each event is cleanly absent, phase-1 intact or full intact, and the boot check proves which. See [docs/power-safety.md](docs/power-safety.md).
 - **Two phases.** If power lasts through the 250 ms crash pulse, a second file (`event_N_full.edr`) adds the whole delta-V curve on the same hash chain.
 - **Tamper-evident.** BLAKE2b hash chain over every file, EdDSA signature per file, recorder key pinned by every verifier. Deleting, editing or re-signing a record is detected.
 - **Protected.** Separate users and modes for every component, a custom secpol class `edr { read export erase }` enforced by the `/dev/edr` resource manager, and a decoy infotainment app that keeps trying and keeps being denied. See [docs/security.md](docs/security.md).
@@ -35,19 +35,20 @@ The screenshots were taken with the host-only stack (no QNX target); the tamper 
 | `edr-recorder` | `SCHED_FIFO` 63, `mlockall`, CPU 0 | Pre-crash rings, Part 563 trigger, two-phase sealed commit | `timer_create` + `MsgReceivePulse`, `ClockCycles`, `mem_lock` ability, SLM runmask, fs-qnx6 |
 | `edr-verify` | Default, once at boot | Removes interrupted commits, verifies every file and chain link | SLM one-shot component |
 | `edr-mgr` | Default | Read-only `/dev/edr` resource manager: list, export, guarded erase | `resmgr`/`iofunc`, custom `devctl`, `secpol_resmgr_attach`, `secpol_check_permission`, `secpol_transition_type`, slogger2 |
-| `decoy-infotainment` | `SCHED_RR` 10, CPU 0, CPU burner | A compromised app that attacks the evidence | Runs as restricted secpol type `infot_t` |
+| `decoy-infotainment` | `SCHED_RR` 10, CPU 0, CPU burner | A compromised app that attacks the evidence and tries to kill the recorder | Runs as restricted secpol type `infot_t` (no `signal` ability), `ThreadCtl` runmask |
 | `edr-ctl` | Command line | `list`, `info`, `export`, `erase` through `/dev/edr` | `devctl`, `on -T` |
 
-SLM starts the first five in that order, each as its own user and secpol type, and restarts the simulator, the recorder and edr-mgr if they die. `edr-ctl` is a tool you run by hand.
+Before them, a one-shot boot step (`amber-edr-disk`, the only Amber step that runs as root) checks the evidence disk with `chkqnx6fs` and mounts it on `/data/edr`; if that fails, nothing else starts. SLM then starts the first five in that order, each as its own user and secpol type, and restarts the simulator, the recorder and edr-mgr if they die. `edr-ctl` is a tool you run by hand.
 
 ```mermaid
 flowchart LR
   VS["vehicle-sim"] -- "100 Hz samples" --> BUS[("/dev/shmem/amber_vbus")]
   BUS -- "10 ms timer pulse" --> REC["edr-recorder"]
-  REC -- "tmp, fsync, rename, dir fsync" --> STORE[("/data/edr on fs-qnx6")]
+  REC -- "tmp, fsync, rename, dir fsync" --> STORE[("/data/edr: raw disk, fs-qnx6, sync=mandatory")]
   MGR["edr-mgr: /dev/edr"] -- "read only" --> STORE
   DEC["decoy-infotainment"] -. "EPERM" .-> MGR
   DEC -. "EACCES" .-> STORE
+  DEC -. "kill: EPERM" .-> REC
   VS -- "TCP telemetry" --> SRV["host/server.mjs + dashboard"]
   SRV -- "ssh: edr-verify -j" --> STORE
 ```
@@ -66,13 +67,13 @@ open http://127.0.0.1:8563/      # press "Frontal crash" in the test programme
 On the QNX 8.0 target, once the [prerequisites](#prerequisites) are in place:
 
 ```bash
-docker/container.sh                  # build and start the x86_64 build container
-image/build-image.sh                 # build Amber for x86_64 and the QEMU image in build/vm
-host/qemu/run.sh build/vm            # boot it in the background
-node host/server.mjs                 # dashboard at http://127.0.0.1:8563/
+docker/container.sh                     # build and start the x86_64 build container
+image/build-image.sh                    # build Amber for x86_64 and the QEMU image in build/vm
+host/qemu/provision-edr-disk.sh build/vm   # one time: create and format the evidence disk; leaves the VM booted
+node host/server.mjs                    # dashboard at http://127.0.0.1:8563/
 ```
 
-<!-- TODO(integrate): once the raw evidence disk lands, host/qemu/run.sh refuses to boot without <vm>/edr-raw.img. Add the one-time step `host/qemu/provision-edr-disk.sh build/vm` (after image/build-image.sh) here and in step 4, using the script's final name and arguments. -->
+After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat build/vm/output/qemu.pid)`).
 
 ## Build and run
 
@@ -114,19 +115,25 @@ docker/build.sh ARCH=x86_64      # runs make in the container: build/x86_64/{veh
 image/build-image.sh             # default: build/vm, SECPOL=open, SLM=yes
 ```
 
-It builds Amber, stages `image/snippets/` and `image/policy/amber.pol`, lints the policy with `secpolcompile`, runs `mkqnximage` and checks the result. Rebuilding wipes the image's `/data` (records included). Settings and the boot order are in [image/README.md](image/README.md).
+It builds Amber, stages `image/snippets/` and `image/policy/amber.pol`, lints the policy with `secpolcompile`, runs `mkqnximage` and checks the result. Rebuilding wipes the image's own `/data` partition, but not the records: they live on a separate evidence disk. Stop the VM before you rebuild. Settings and the boot order are in [image/README.md](image/README.md).
 
-<!-- TODO(integrate): if image/build-image.sh or host/qemu/run.sh now create the raw sync=mandatory qnx6 evidence disk, say here how it is created (command, file name) and that a rebuild does or does not wipe it. -->
+### 3a. Create the evidence disk (once)
+
+```bash
+host/qemu/provision-edr-disk.sh build/vm     # VM must be stopped; [--force] [--size MiB]
+```
+
+The records live on their own raw disk, `build/vm/edr-raw.img` (64 MiB), which the target sees as `/dev/hd1` and mounts on `/data/edr` with `sync=mandatory,icheck=enable`. This script is the only thing that formats it (`mkqnx6fs -I crc32`): it writes the image, boots the VM, formats the disk, reboots and checks the mount, and leaves the VM running. It refuses to overwrite an existing disk unless you pass `--force`, which deletes every record on it. `image/build-image.sh` never touches the file, so the records survive rebuilds. Details: [image/README.md](image/README.md#the-evidence-disk-dataedr).
 
 ### 4. Boot and log in
 
 ```bash
-host/qemu/run.sh build/vm        # background; serial console in build/vm/output/console.log
+host/qemu/run.sh build/vm        # background; serial console in build/vm/output/console.log (needs build/vm/edr-raw.img, step 3a)
 host/qemu/target.sh ssh          # root shell on the target (ssh on 127.0.0.1:2222)
 host/qemu/target.sh ssh 'cat /dev/edr/list'
 ```
 
-QEMU forwards `127.0.0.1:2222` to the target's ssh and `127.0.0.1:5555` to the simulator's telemetry. Run one VM at a time. In the console log, look for `amber-verify: PASS`, `edr-recorder: armed ...`, `edr-mgr: serving /dev/edr ...` and the decoy's `-> EPERM (blocked)` / `-> EACCES (blocked)` lines.
+QEMU forwards `127.0.0.1:2222` to the target's ssh and `127.0.0.1:5555` to the simulator's telemetry. Run one VM at a time. In the console log, look for `amber-edr-disk: mounted /dev/hd1 on /data/edr (qnx6, sync=mandatory,icheck=enable)`, `amber-verify: PASS`, `edr-recorder: armed ...`, `edr-mgr: serving /dev/edr ...` and the decoy's `-> EPERM (blocked)` / `-> EACCES (blocked)` lines.
 
 ### 5. Dashboard
 
