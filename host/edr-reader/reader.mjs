@@ -71,7 +71,8 @@ const EVENT_TYPES = { 1: 'longitudinal' };
  * `numbers` are the only figures a sentence citing this fact may use; `state`
  * holds the yes/no facts (belt, airbag flag, lock, brake, ABS, integrity,
  * steering side) in machine-checkable form.
- * Fact ids are stable: the same 26 facts in the same order for every record.
+ * Fact ids F1-F26 are stable and stay in this order. F27 and F28 are appended:
+ * the commit phase, then the 10 Hz pre-crash window.
  *
  * meta: { key_pinned, others_failed: [{seq, status}] }
  */
@@ -286,6 +287,45 @@ export function computeFacts(rec, meta = {}) {
         [num(dv.length, 'count', 0), num(10, 'ms', 0), num(0, 'ms', 0), after((dv.length - 1) * 10)], 'dv_kmh');
   } else {
     add('Delta-V data recorded', 'none: the record contains no delta-V points', [num(0, 'count', 0)], 'dv_kmh');
+  }
+
+  /* F27: which sealed file this table was built from. Appended so F1-F26 do not move. */
+  if (rec.phase === 'full') add('Commit phase', 'phase 2', [num(2, 'count', 0)], 'phase');
+  else if (rec.phase === 'pre') add('Commit phase', 'phase 1', [num(1, 'count', 0)], 'phase');
+  else add('Commit phase', 'not recorded', [], 'phase');
+
+  /* F28: the 20 s / 10 Hz window. A steady series steps by 100 ms; anything else is not called 10 Hz spacing. */
+  {
+    const s10 = rec.pre10;
+    const t10 = s10 && Array.isArray(s10.t_ms) ? s10.t_ms : [];
+    const n10 = Math.min(s10 && Number.isFinite(s10.n) ? s10.n : t10.length, t10.length);
+    if (n10 <= 0) {
+      add('10 Hz pre-crash window', 'none: no 10 Hz samples are in the record',
+          [num(0, 'count', 0), num(10, 'hz', 0)], 'pre10');
+    } else {
+      let steady = true;
+      for (let i = 1; i < n10; i++) if (t10[i] - t10[i - 1] !== 100) { steady = false; break; }
+      const firstRel = (t10[0] - t0) / 1000;
+      const lastRel = (t10[n10 - 1] - t0) / 1000;
+      const place = (rel) => {
+        const mag = Math.abs(rel);
+        const word = rel >= 0 ? 'after' : 'before';
+        return { text: `${fmt(mag, 2)} s ${word}`, num: num(mag, 's', 2, { rel: word }) };
+      };
+      const a = place(firstRel), b = place(lastRel);
+      const span = `from ${a.text} to ${b.text} time zero`;
+      const times = [a.num, b.num];
+      if (steady && n10 > 1) {
+        add('10 Hz pre-crash window', `${n10} samples at 10 Hz (every 100 ms), ${span}`,
+            [num(n10, 'count', 0), num(10, 'hz', 0), num(100, 'ms', 0), ...times], 'pre10.n, pre10.t_ms');
+      } else if (n10 === 1) {
+        add('10 Hz pre-crash window', `1 sample, ${span}`,
+            [num(1, 'count', 0), num(10, 'hz', 0), ...times], 'pre10.n, pre10.t_ms');
+      } else {
+        add('10 Hz pre-crash window', `${n10} samples, spacing is not 100 ms, ${span}`,
+            [num(n10, 'count', 0), num(10, 'hz', 0), num(100, 'ms', 0), ...times], 'pre10.n, pre10.t_ms');
+      }
+    }
   }
 
   return facts;
@@ -856,6 +896,16 @@ export function templateNarrative(facts) {
   say(`The driver safety belt was recorded as ${belt.value} at time zero.`, belt);
   say(`The record is ${lock.state.locked ? 'locked' : 'not locked'} and the airbag deployment flag is ` +
       `${lock.state.airbag ? 'set' : 'not set'}.`, lock);
+  const ph = F('Commit phase');
+  if (ph) {
+    if (ph.numbers.length) say(`This reconstruction is taken from the phase ${ph.numbers[0].v} record.`, ph);
+    else say('The commit phase is not recorded in this file.', ph);
+  }
+  const win = F('10 Hz pre-crash window');
+  if (win) {
+    if (win.value.startsWith('none')) say('The record contains no 10 Hz samples.', win);
+    else say(`The 10 Hz pre-crash window is ${win.value}.`, win);
+  }
   return out;
 }
 

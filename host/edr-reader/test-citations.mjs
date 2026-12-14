@@ -307,6 +307,54 @@ t('time zero outside the pre-crash data is an error; empty delta-V gives no numb
   assert.match(get(fs, 'Delta-V data recorded').value, /no delta-V points/);
   assert.match(templateOk(fs), /no delta-V points/);
 });
+function pre10Of(t0, n = 200, dt = 100) {
+  const t_ms = [], speed_kmh = [], brake_on = [];
+  const start = t0 - (n - 1) * dt;
+  for (let i = 0; i < n; i++) {
+    t_ms.push(start + i * dt);
+    speed_kmh.push(90);
+    brake_on.push(0);
+  }
+  return { n, t_ms, speed_kmh, brake_on };
+}
+t('F27 and F28 are appended after F26', () => {
+  const fs = facts(synth());
+  assert.equal(fs.length, 28);
+  assert.equal(fs[25].id, 'F26');
+  assert.match(fs[25].label, /^Delta-V data recorded/);
+  assert.equal(get(fs, 'Commit phase').id, 'F27');
+  assert.equal(get(fs, 'Commit phase').value, 'not recorded');
+  assert.equal(get(fs, '10 Hz pre-crash window').id, 'F28');
+  assert.match(get(fs, '10 Hz pre-crash window').value, /no 10 Hz samples/);
+  const txt = templateOk(fs);
+  assert.match(txt, /commit phase is not recorded/);
+  assert.match(txt, /no 10 Hz samples/);
+});
+t('phase 2 and a steady 10 Hz window are citable', () => {
+  const rec = synth();
+  rec.phase = 'full';
+  rec.pre10 = pre10Of(rec.time_zero_ms);
+  const fs = facts(rec);
+  assert.equal(get(fs, 'Commit phase').value, 'phase 2');
+  assert.match(get(fs, '10 Hz pre-crash window').value,
+    /^200 samples at 10 Hz \(every 100 ms\), from 19\.90 s before to 0\.00 s after time zero$/);
+  const txt = templateOk(fs);
+  assert.match(txt, /phase 2 record/);
+  assert.match(txt, /200 samples at 10 Hz \(every 100 ms\)/);
+});
+t('phase 1 and uneven 10 Hz spacing do not claim a 100 ms step', () => {
+  const rec = synth();
+  rec.phase = 'pre';
+  const w = pre10Of(rec.time_zero_ms, 5);
+  w.t_ms[2] += 50;
+  rec.pre10 = w;
+  const fs = facts(rec);
+  assert.equal(get(fs, 'Commit phase').value, 'phase 1');
+  const v = get(fs, '10 Hz pre-crash window').value;
+  assert.match(v, /spacing is not 100 ms/);
+  assert.doesNotMatch(v, /every 100 ms/);
+  assert.match(templateOk(fs), /phase 1 record/);
+});
 t('unpinned key and failed store records are reflected in F2 and the template', () => {
   const un = facts(synth(), { key_pinned: false });
   assert.match(get(un, 'Integrity status').value, /authenticity is NOT established/);
