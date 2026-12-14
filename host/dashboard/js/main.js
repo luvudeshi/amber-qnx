@@ -369,7 +369,7 @@ function sealed(rec) {
   shelf.render();
   const open = pickRecord(shelf.records, shelf.selected);
   if (open && open.seq === rec.seq) inv.show(open, verdictText(rec.seq));
-  const lock = rec.locked ? 'The airbag fired, so the record is locked and can’t be overwritten.' : 'Below the airbag threshold, so it isn’t locked.';
+  const lock = rec.locked ? 'Over the airbag threshold, so the record is locked and can’t be overwritten.' : 'Below the airbag threshold, so it isn’t locked.';
   note(`Record ${rec.seq} ${verdict ? verdict.toLowerCase() : 'sealed'}`, lock, 'sealed', 0);
   say(`Record ${rec.seq} ${verdict ? verdict.toLowerCase() : 'sealed'}. ${lock}`);
 }

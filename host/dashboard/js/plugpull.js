@@ -50,7 +50,8 @@ export function parseSummary(text) {
   return SUMMARY_KEYS.every((k) => Number.isInteger(out[k])) ? Object.fromEntries(SUMMARY_KEYS.map((k) => [k, out[k]])) : null;
 }
 
-/** meta.json without anything that measures time: only what the page shows. */
+/** meta.json without anything that measures time: only what the page shows. The seed is
+ * left out too: with the per-run verdicts it would give back each run's kill delay. */
 export function safeMeta(meta) {
   const m = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
   const int = (v) => (Number.isInteger(Number(v)) && v !== '' && v != null && Number(v) >= 0 ? Number(v) : null);
@@ -58,7 +59,7 @@ export function safeMeta(meta) {
   // the finish day only: start and finish clock times together would give a duration
   const day = (v) => { const s = str(v, 40); const d = s && s.match(/^(\d{4})-?(\d{2})-?(\d{2})/); return d ? `${d[1]}-${d[2]}-${d[3]}` : null; };
   return {
-    runs_planned: int(m.runs_planned), runs_done: int(m.runs_done), seed: int(m.seed),
+    runs_planned: int(m.runs_planned), runs_done: int(m.runs_done),
     scenario: str(m.scenario, 40), disk: str(m.disk), qemu_drive: str(m.qemu_drive),
     git_commit: str(m.git_commit, 40), finished_day: day(m.finished_utc),
   };
@@ -91,7 +92,7 @@ export function buildScorecard({ campaign, source, where = null, verdictsText, m
     ok: true, available: true, campaign, source, where, counter,
     ...totals, phase1_failed: phase1Failed,
     runs_planned: planned, runs_done: done,
-    disk: meta.disk, qemu_drive: meta.qemu_drive, scenario: meta.scenario, seed: meta.seed, git_commit: meta.git_commit,
+    disk: meta.disk, qemu_drive: meta.qemu_drive, scenario: meta.scenario, git_commit: meta.git_commit,
     finished: !!meta.finished_day && !inProgress, finished_day: meta.finished_day,
     inProgress, perRun: perRun.map(({ run, verdict, phase1 }) => ({ run, verdict, phase1 })), warnings,
   };

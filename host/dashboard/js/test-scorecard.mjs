@@ -50,7 +50,7 @@ const m = safeMeta({ runs_planned: 20, runs_done: '7', seed: 4, started_utc: '20
 assert.equal(m.runs_done, 7);
 assert.equal(m.finished_day, '2026-12-13');
 assert.equal(JSON.stringify(m).includes('09:'), false);
-for (const k of ['started_utc', 'finished_utc', 'kill_delay_ms', 'commit_us']) assert.equal(k in m, false);
+for (const k of ['started_utc', 'finished_utc', 'kill_delay_ms', 'commit_us', 'seed']) assert.equal(k in m, false);
 
 const meta = JSON.stringify({ runs_planned: 20, runs_done: 3, scenario: 'frontal', disk: 'raw sync=mandatory', qemu_drive: 'format=raw,cache=directsync', started_utc: '2026-12-13T09:00:00Z', finished_utc: null });
 const three = [ok('full', 'ON_TIME'), ok('pre-only', 'ON_TIME'), ok('absent', 'NONE')].join('\n');

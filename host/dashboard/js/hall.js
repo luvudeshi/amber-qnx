@@ -259,11 +259,13 @@ export class Hall {
   }
   advanceImpact(now, s) {
     const elapsed = (now - s.t0) / 1000;
-    let ms = s.reduced ? 250 : clamp((elapsed * 1000) / SLOW, 0, 250);
-    // the camera can't run ahead of the data: until the record arrives, hold near the start;
+    // the camera can't run ahead of the data: until the record arrives it holds the frame
+    // at time zero, and the slow-motion clock starts when the record lands, so neither the
+    // picture nor the number depends on how long the record took to arrive;
     // with only the trigger seal so far, run as far as its delta-V goes
     const rec = s.rec;
-    if (!rec && !s.reduced) ms = Math.min(ms, 40 + elapsed * 6);
+    if (rec && s.recAt == null) s.recAt = now;
+    let ms = s.reduced ? 250 : rec ? clamp((now - s.recAt) / SLOW, 0, 250) : 0;
     const complete = rec && (!rec.preOnly || elapsed > 10);
     if (rec && !complete) ms = Math.min(ms, (rec.dv_kmh.length - 1) * 10);
     s.ms = Math.max(s.ms || 0, ms);
@@ -276,9 +278,12 @@ export class Hall {
     const bag = rec ? rec.airbag : s.kind === 'barrier';
     this.airbag = bag ? clamp((dv - 8) / 6, 0, 1) : 0;
     if (this.debris) this.debris.t = s.ms / 1000;
+    // the clock shows crash time from the record only: until the record lands it is
+    // hidden, so no number ever stands next to the wait (that would read as a seal time)
     $('slowmo-ms').textContent = `+${Math.round(s.ms)}`;
+    document.querySelector('.slowmo-clock').hidden = !rec;
     const sub = document.querySelector('.slowmo-sub');
-    if (!rec && (s.ms >= 250 || elapsed > 2.5)) sub.textContent = 'Sealing the record';
+    if (!rec) sub.textContent = 'Waiting for the sealed record';
     else if (rec && !complete && s.ms >= (rec.dv_kmh.length - 1) * 10) sub.textContent = 'Sealed at the trigger, completing the record';
     else sub.textContent = s.reduced ? 'Crash recorded: 250 ms after time zero' : 'after time zero, slowed 10 times';
     if (complete && s.ms >= Math.min(250, (rec.dv_kmh.length - 1) * 10)) {

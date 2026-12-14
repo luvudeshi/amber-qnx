@@ -83,7 +83,7 @@
         <li><button type="button" data-s="hard-brake"><b>Emergency stop</b><span>Brake hard from 80 km/h. Must not record.</span></button></li>
         <li><button type="button" data-s="pothole"><b>Hit a pothole</b><span>A sharp jolt at 60 km/h. Must not record.</span></button></li>
         <li><button type="button" data-s="rear-end" class="crash"><b>Rear-end crash</b><span>Brake from 50 km/h into a stopped car, driver unbelted. Records.</span></button></li>
-        <li><button type="button" data-s="frontal" class="crash"><b>Frontal crash</b><span>Swerve and brake from 90 km/h into a barrier. Records, the airbag fires and the record locks.</span></button></li>
+        <li><button type="button" data-s="frontal" class="crash"><b>Frontal crash</b><span>Swerve and brake from 90 km/h into a barrier. Records, goes over the airbag threshold and the record locks.</span></button></li>
         <li><button type="button" data-s="idle"><b>Park</b><span>Bring the car to rest.</span></button></li>
       </ul>
       <p id="prog-msg" class="prog-msg" role="status" aria-live="polite"></p>
@@ -120,7 +120,7 @@
         <div class="inv-main">
           <div class="inv-charts">
             <figure class="chart-group" id="pre-group">
-              <figcaption>The 5 seconds before time zero</figcaption>
+              <figcaption>The 5 seconds up to the trigger</figcaption>
               <div class="chart" data-chart="pre-speed"><canvas aria-hidden="true"></canvas></div>
               <div class="chart" data-chart="pre-steer"><canvas aria-hidden="true"></canvas></div>
               <div class="chart-key"><span class="key"><span class="key-line" style="--c:var(--s-speed)"></span>Speed, km/h</span> <span class="key"><span class="key-line" style="--c:var(--s-steer)"></span>Steering, degrees left</span> <span class="key"><span class="key-band"></span>Brake on</span> <span class="key"><span class="key-line faint" style="--c:var(--ink-2)"></span>After time zero</span></div>

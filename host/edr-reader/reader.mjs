@@ -40,11 +40,12 @@ const DEFAULT_OLLAMA = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
 /* ------------------------------------------------------------------ */
 /* formatting helpers                                                  */
 /* ------------------------------------------------------------------ */
-/* round half away from zero; the epsilon undoes binary drift in values that
- * edr-verify already printed with 2-3 decimals (e.g. 42.05 -> 42.1, not 42.0) */
+/* the dashboard's rounding (Number.prototype.toFixed on the magnitude), so the
+ * reconstruction and the investigation sheet always show the same digits. A value
+ * edr-verify printed as -42.05 is stored as -42.0499... and shows as -42.0 in both,
+ * as it does in the target's own printf output */
 const round = (x, d) => {
-  const k = 10 ** d, a = Math.abs(Number(x));
-  const r = Math.round(a * k + 1e-7) / k;
+  const r = Number(Math.abs(Number(x)).toFixed(d));
   return r === 0 ? 0 : Math.sign(x) * r;
 };
 const fmt = (x, d) => round(x, d).toFixed(d);

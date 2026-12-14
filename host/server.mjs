@@ -26,7 +26,8 @@
  *                            AMBER_VERIFY is not set)
  *   AMBER_SCORECARD=dir      plug-pull campaign to show (default: the
  *                            build/plug-pull/<name>/ whose verdicts.txt changed last, else
- *                            newest docs/evidence/plug-pull-<N>/)
+ *                            the docs/evidence/plug-pull-<name>/ with the highest
+ *                            published_order in meta.json)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -195,8 +196,14 @@ function findCampaign() {
   const built = campaignDirs(path.join(REPO, 'build', 'plug-pull'), () => true)
     .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
   if (built.length) return { dir: built[0].dir, source: 'build' };
+  // published campaigns: file times follow git's checkout order in a fresh clone, so the
+  // order comes from meta.json's published_order (higher is newer), then the name
+  const order = (dir) => {
+    try { const n = Number(JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')).published_order); return Number.isFinite(n) ? n : -1; } catch { return -1; }
+  };
   const kept = campaignDirs(path.join(REPO, 'docs', 'evidence'), (n) => /^plug-pull-/.test(n))
-    .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name, 'en', { numeric: true }));
+    .map((c) => ({ ...c, order: order(c.dir) }))
+    .sort((a, b) => b.order - a.order || b.name.localeCompare(a.name, 'en', { numeric: true }));
   if (kept.length) return { dir: kept[0].dir, source: 'evidence' };
   return null;
 }

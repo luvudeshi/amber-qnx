@@ -79,8 +79,11 @@ export class Shelf {
     const bad = this.records.filter((r) => !r.ok).length;
     const parts = [];
     if (!n) { el.textContent = ''; return; }        // the empty slot on the ledge says it
-    if (!bad) parts.push(`${plural(n, 'record', 'records')}, every signature and chain link verified.`);
-    else parts.push(`${plural(n, 'record', 'records')}. ${plural(bad, 'record fails', 'records fail')} verification.`);
+    // a record is an event (record N); each has one or two sealed files
+    const events = new Set(this.records.map((r) => r.seq)).size;
+    const count = `${plural(events, 'record', 'records')} (${plural(n, 'sealed file', 'sealed files')})`;
+    if (!bad) parts.push(`${count}, every signature and chain link verified.`);
+    else parts.push(`${count}. ${plural(bad, 'file fails', 'files fail')} verification.`);
     const outcome = {
       'pre-only': 'Newest crash is sealed at the trigger only (phase 1).',
       corrupt: 'The store failed verification.',
@@ -279,7 +282,7 @@ export class Investigation {
     if (r.phase) add('Sealed', r.phase === 'pre' ? 'At the trigger (phase 1)' : 'After the 250 ms pulse (phase 2)');
     const slowN = isErased(r) ? 0 : r.pre10 && r.pre10.n;
     add('10 Hz window', isErased(r) ? 'Erased' : slowN ? `${slowN} samples` : 'Not in this record');
-    add('Airbag', r.airbag ? 'Deployed' : 'Not deployed');
+    add('Airbag', r.airbag ? 'Threshold reached (simulated)' : 'Below the threshold (simulated)');
     add('Record lock', r.locked ? 'Locked, can’t be overwritten' : 'Not locked');
     add('Ignition cycle', String(r.ignition_cycle ?? ''));
     add('Hash', groupHex(r.hash), 'small');
