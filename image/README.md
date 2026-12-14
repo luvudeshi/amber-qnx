@@ -4,6 +4,7 @@
 
 ```bash
 image/build-image.sh                  # -> build/vm (SECPOL=open, SLM=yes)
+host/qemu/provision-edr-disk.sh       # first build only: create and format the evidence disk (boots the VM)
 host/qemu/run.sh build/vm             # boot it (stop any other QEMU first)
 host/qemu/target.sh ssh               # root shell on the target
 ```
@@ -16,7 +17,35 @@ LC_ALL=C mkqnximage --type=qemu --arch=x86_64 --hostname=amber \
   --policy=<vm>/local/policy/amber.pol --slm=yes --noprompt --build
 ```
 
-It then checks the generated build files. You can re-run it at any time, but every rebuild wipes the image's `/data` partition.
+It then checks the generated build files. You can re-run it at any time. Every rebuild wipes the image's `/data` partition, but not the evidence disk, so the records stay.
+
+## The evidence disk (`/data/edr`)
+
+`/data/edr` is not on the `mkqnximage` vmdk. It is a second disk with its own Power-Safe (qnx6) filesystem, so a power cut tests fs-qnx6 on a disk that must honour flushes:
+
+| Layer | Setting |
+|---|---|
+| Host file | `<vm>/edr-raw.img`, raw bytes, 64 MiB by default. It is in the VM directory, not in `output/`, so a rebuild or `mkqnximage --wipe` keeps it. |
+| QEMU (`host/qemu/run.sh`) | `-drive file=edr-raw.img,format=raw,cache=directsync,aio=threads,if=ide,index=1,id=edr0` on x86_64 (the image's disk driver is `devb-eide`, so this is `/dev/hd1`). On aarch64 the same drive goes on a `virtio-blk-device`. No qcow2 or vmdk layer. `run.sh` refuses to boot without the file. |
+| Format (`host/qemu/provision-edr-disk.sh`, once) | `mkqnx6fs -q -I crc32 -R 0750:60:60 -v amber-edr /dev/hd1`: inode checksums (crc32), root directory `edr:edr` 0750. |
+| Mount (SLM component `amber-edr-disk`, every boot) | `chkqnx6fs -v /dev/hd1` (check only, no repair), then `mount -t qnx6 -o sync=mandatory,icheck=enable /dev/hd1 /data/edr`. |
+
+Provisioning is the only step that formats the disk. `provision-edr-disk.sh` writes a zero-filled image with a random marker in its first sector and boots the VM. It formats `/dev/hd1` only if that marker is there, then reboots and checks the mount. It refuses to touch an existing disk unless you pass `--force`, which deletes all the evidence on it.
+
+At boot nothing formats or repairs the disk. A disk that will not check or mount after a power cut is a result to report, not to hide:
+- `amber-edr-mount` (root, `slm_t`, the same type as the platform's own `root-fs` mount) runs before `amber-verify`, the recorder and `edr-mgr`. If `/dev/hd1` is missing, `chkqnx6fs` fails or the mount fails, it prints `amber-edr-disk: ERROR: ...` lines on the console and exits 1. SLM retried it three times in our test and did not start `amber-verify` or the recorder.
+- The vmdk has no `/data/edr` directory (`data_files.amber` no longer creates one). When the disk is not mounted, `/data/edr` does not exist, so nothing can write records to the system disk underneath.
+- The recorder starts through `amber-recorder-start`. That script runs `amber-edr-check` and refuses to start (`edr-recorder: ERROR: refusing to start: ...` on the console) unless `/data/edr` is a qnx6 mount of `/dev/hd1` with `sync=mandatory` and `icheck=enable`. `amber-boot-verify` runs the same check first and prints `amber-verify: FAIL (evidence disk): ...` if it fails. These two are the second guard, for a recorder started some other way (by hand, or `SLM=no`); with SLM they are not reached when the mount fails.
+
+To check it on the target:
+```
+df -g /data/edr       # /dev/hd1 /data/edr/, Type qnx6, Option: sync=mandatory,icheck=enable
+mount                 # /dev/hd1 on /data/edr type qnx6
+amber-edr-check       # exits 0 when /data/edr is the evidence disk
+```
+`mount` alone does not print the options; `df -g` does. On the host, `ps -o command= -p "$(cat build/vm/output/qemu.pid)"` shows the `-drive` line.
+
+The recorder prints `CRASH_START seq=N` on stderr just before the phase-1 commit. SLM gives its components the console (`/dev/text`) as stdout and stderr, so that line reaches `<vm>/output/console.log`, which `host/qemu/plug-pull.sh` watches.
 
 `LC_ALL=C` is required. `mkqnximage` orders snippets by glob, and under the container's UTF-8 locale SLM would start before `secpolpush`.
 
@@ -39,24 +68,26 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 |---|---|
 | `policy/amber.pol` | Base secpol policy. Declares the custom class `edr { read export erase }` and the types `sim_t`, `edr_t`, `edrmgr_t` → `edrmgr_run_t` (derived `run` type), `infot_t`, `investigator_t` and `edrmaint_t`, plus their channel, ability and attach rules. `infot_t` has no `edr` permission; `investigator_t` has `read export`; only `edrmaint_t` has `erase`. |
 | `snippets/uids.amber`, `passwd_file.amber`, `group_file.amber` | Service accounts: `edr` 60, `edrmgr` 61, `vsim` 62, `infot` 63, `edrtech` 67 (no login; the maintenance account for the erase demo). Groups: `vbus` 64, `edrread` 65 (root, qnxuser, edrtech), `edrmaint` 66 (edrtech). |
-| `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus two scripts. `amber-boot-verify` runs `edr-verify -c` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
-| `snippets/data_files.amber` | Creates `/data/edr` (`edr:edr`, `0750`) and the `/data/bin/*` links that `host/server.mjs` uses. Also holds the `secpolgenerate` config (below). |
+| `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus scripts. `amber-edr-mount` checks and mounts the evidence disk; `amber-edr-check` says whether `/data/edr` is the evidence disk; `amber-recorder-start` starts the recorder only if it is. `amber-boot-verify` runs `edr-verify -c` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
+| `snippets/data_files.amber` | The `/data/bin/*` links that `host/server.mjs` uses, and the `secpolgenerate` config (below). It deliberately does not create `/data/edr`: that is only the evidence disk's mount point. |
 | `snippets/slm.amber` | SLM components for the start order and restarts. |
 | `snippets/post_start.~90.amber` | The same start order without SLM (`SLM=no`). |
-| `snippets/definitions.amber` | Shared macros. `build-image.sh` also generates `definitions.zz_amber_build`, which holds the host binary path and which optional binaries exist. |
+| `snippets/definitions.amber` | Shared macros, including the evidence device (`/dev/hd1`) and its mount options. `build-image.sh` also generates `definitions.zz_amber_build`, which holds the host binary path and which optional binaries exist. |
 
 ## What starts, in order (SLM)
 
 | Component | Program | User:group (supplementary groups) | secpol type | Priority / CPU | Restart |
 |---|---|---|---|---|---|
+| `amber-edr-disk` | `amber-edr-mount`: `chkqnx6fs`, then mounts the evidence disk on `/data/edr` (see above) | root | `slm_t` | default | runs once (`wait=exit`); SLM retries it if it fails |
 | `amber-verify` | `edr-verify -c -d /data/edr` (verdict printed to the console as `amber-verify: ...`) | 60:60 | `edr_t` | default | runs once (`wait=exit`) |
 | `amber-vehicle-sim` | `vehicle-sim -p 5555` | 62:64 | `sim_t` | sets its own | restart |
-| `amber-recorder` | `edr-recorder -d /data/edr` | 60:60 (60,64) | `edr_t` | FIFO 63 (its own), CPU 0 | restart |
+| `amber-recorder` | `amber-recorder-start -d /data/edr` (checks the disk, then `exec edr-recorder -d /data/edr`) | 60:60 (60,64) | `edr_t` | FIFO 63 (its own), CPU 0 | restart |
 | `amber-edr-mgr` | `edr-mgr -r 65 -M 66` (mounts `/dev/edr` as `root:edrread` 0550, erase also needs group `edrmaint`; then moves itself to `edrmgr_run_t`) | 61:61 (61,60) | `edrmgr_t` | default | restart |
 | `amber-decoy` | `decoy-infotainment` | 63:63 | `infot_t` | RR 10, CPU 0 | none |
 
 Dependencies:
-- `amber-verify` waits for root-fs and pipe (the script uses a pipe).
+- `amber-edr-disk` waits for root-fs and pipe.
+- `amber-verify` waits for `amber-edr-disk` and pipe (the script uses a pipe).
 - `amber-vehicle-sim` waits for `amber-verify` and io-sock, and counts as up once `/dev/shmem/amber_vbus` exists.
 - `amber-recorder` waits for vehicle-sim, and counts as up once `/data/edr/pubkey` exists (it writes the key before it arms), so edr-mgr pins the key from its first request.
 - `edr-mgr` waits for the recorder and counts as up once `/dev/edr` exists.
@@ -127,11 +158,13 @@ To build a secure image:
 - **Root is trusted.** `user_root_t` is unrestricted and euid 0 passes the POSIX gate; root can also edit the secpol config and the store directly.
 - **The pinned key is not an independent trust anchor.** The recorder writes `/data/edr/pubkey` from `/data/edr/.key` at every start, and edr-mgr and `edr-verify` pin that file. Whoever gets uid `edr` (or root) can replace `.key` and re-sign the whole chain. A production system would provision the public key read-only in the IFS or `/system` and refuse a store whose `pubkey` differs. On a fresh image the key is created on the target at first boot, so it cannot be baked in yet.
 - **A tombstone proves the chain, not the reason.** Anyone with write access to the store could turn an unlocked file into a tombstone (the same power as deleting it), and a tombstone's `LOCKED` flag is not covered by a hash that can still be recomputed.
-- **Shared data partition.** `/data/edr` shares the 60 MB `/data` partition with world-writable `/tmp` (`/data/var/tmp`). The recorder keeps a 16-file space reserve (`/data/edr/.reserve`, real blocks); when a commit fails with `ENOSPC` it gives back three files' worth and retries. That covers a few events after someone fills the partition, not an unlimited number, and the reserve is topped up only when the recorder restarts. The production answer is a separate evidence partition, which `mkqnximage` does not offer (it builds exactly boot, system and data).
+- **Evidence disk size.** `/data/edr` has its own 64 MiB disk, so filling `/data` through the world-writable `/tmp` no longer touches it. Only the recorder can write to it. The recorder still keeps its 16-file space reserve (`/data/edr/.reserve`) for the case where the evidence disk itself fills up.
+- **Evidence disk only tested on x86_64.** On aarch64 `run.sh` attaches it as a second `virtio-blk-device`, and the image expects it at `/dev/hd1`; that is untested.
+- **Root can format it.** The provisioning script copies `mkqnx6fs` to `/tmp` on the target and deletes it afterwards; the image itself has no `mkqnx6fs`. Root can still bring one in.
 - **Unauthenticated simulator command channel.** vehicle-sim takes `scenario <name>` on its telemetry port (all interfaces; QEMU forwards it to the host) without authentication. Anyone who can reach the port can make the recorder seal and lock a fabricated crash, and locked events can never be erased. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no `io_sock_t` channel rule, so the decoy cannot reach it. It serves one client at a time.
 - **Denial log.** Denials go to edr-mgr's own slog2 buffer (`denials`, 16 pages), rate limited per client pid, request and reason (the first 3, then at 10, 100, 1000 repeats). Many distinct pids could still rotate it. The `infot_t` channel rule to edr-mgr stays so that the decoy's requests are visibly refused.
 - **iousb** fails under stock open mode ("Permission denied", `io_usb_t` needs `iofunc/exec`); unrelated to Amber.
-- **Power-Safe `/data`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder.
+- **Power-Safe `/data` and `/data/edr`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder. `commit.log` is a best-effort log that the recorder does not fsync, so a power cut can drop its newest line even when the record itself survived.
 - Untested on target: `SECPOL=no`, `SLM=no`, `secure`, aarch64.
 
 ## Verified on the x86_64 QEMU VM (SECPOL=open, SLM=yes)
@@ -143,8 +176,14 @@ To build a secure image:
 - `/data/var/secpol` is `root` 0755 with `config` 0644; as `infot_t`/uid 63, appending to the config, creating a file there and replacing `secpol.bin` all fail with "Permission denied".
 - Erase: the table of the demo above, each with the stated result. On a copy of the store with a test edr-mgr (`-E`), erasing unlocked event 2 gave tombstones; `edr-verify` still passed with 0 failures, and a second erase gave `EALREADY`.
 - `slay -9` of vehicle-sim, edr-recorder and edr-mgr: SLM restarts them, the recorder logs "(restarted in the same boot)" and keeps ignition cycle 1, and the next event (3) is recorded with ignition cycle 1.
-- `/data` filled to 100% by uid 63 through `/tmp`: event 4 was still committed (both phases) from the space reserve, and it verifies.
+- `/data` filled to 100% by uid 63 through `/tmp`: event 4 was still committed (both phases) from the space reserve, and it verifies. (That was before the evidence disk; `/data/edr` is no longer on `/data`.)
 - Power cut (kill QEMU) and reboot: all 8 files verify at boot, and the recorder comes up with next seq 5 and ignition cycle 2.
 - `slog2info -b edr_mgr`: the start-up line stays in buffer `edr_mgr`; denials are in buffer `denials`, rate limited.
+
+Evidence disk (x86_64, SECPOL=open, SLM=yes):
+- `host/qemu/provision-edr-disk.sh` created and formatted `edr-raw.img`, and the next boot mounted it: `df -g /data/edr` shows `/dev/hd1`, `Type qnx6`, `Option: sync=mandatory,icheck=enable`; `/data/edr` is `edr:edr` 0750. The QEMU command line has `file=edr-raw.img,format=raw,cache=directsync,aio=threads,if=ide,index=1`.
+- A frontal crash wrote `event_000001_pre.edr` and `event_000001_full.edr` to the evidence disk, `CRASH_START seq=1` reached the console log, and `edr-verify` reported `full intact`. The records survived an image rebuild.
+- With a zero-filled disk in place of `edr-raw.img`: `chkqnx6fs` failed, the console showed the `amber-edr-disk: ERROR` lines, `/data/edr` did not exist and the recorder did not start. With no `edr-raw.img`, `run.sh` refused to boot.
+- One manual plug-pull (`host/qemu/plug-pull.sh` killed QEMU during a frontal crash): at the next boot `chkqnx6fs` passed, the disk mounted, and `edr-verify` reported `full intact` with 0 failures. One run proves little; the campaign is the real test.
 
 Note: vehicle-sim serves one telemetry client at a time, so while the dashboard (`host/server.mjs`) is connected to port 5555, send scenarios through the dashboard rather than a second TCP client.
