@@ -38,7 +38,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 | File | Purpose |
 |---|---|
 | `policy/amber.pol` | Base secpol policy. Declares the custom class `edr { read export erase }` and the types `sim_t`, `edr_t`, `edrmgr_t` → `edrmgr_run_t` (derived `run` type), `infot_t`, `investigator_t` and `edrmaint_t`, plus their channel, ability and attach rules. `infot_t` has no `edr` permission; `investigator_t` has `read export`; only `edrmaint_t` has `erase`. |
-| `snippets/uids.amber`, `passwd_file.amber`, `group_file.amber` | Service accounts: `edr` 60, `edrmgr` 61, `vsim` 62, `infot` 63. Groups: `vbus` 64, `edrread` 65 (root, qnxuser), `edrmaint` 66. |
+| `snippets/uids.amber`, `passwd_file.amber`, `group_file.amber` | Service accounts: `edr` 60, `edrmgr` 61, `vsim` 62, `infot` 63, `edrtech` 67 (no login; the maintenance account for the erase demo). Groups: `vbus` 64, `edrread` 65 (root, qnxuser, edrtech), `edrmaint` 66 (edrtech). |
 | `snippets/system_files.amber` | Puts the binaries in `/system/bin`, plus two scripts. `amber-boot-verify` runs `edr-verify -c` and always exits 0. `amber-vsim` wraps vehicle-sim with `umask 007`. |
 | `snippets/data_files.amber` | Creates `/data/edr` (`edr:edr`, `0750`) and the `/data/bin/*` links that `host/server.mjs` uses. Also holds the `secpolgenerate` config (below). |
 | `snippets/slm.amber` | SLM components for the start order and restarts. |
@@ -52,17 +52,17 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 | `amber-verify` | `edr-verify -c -d /data/edr` (verdict printed to the console as `amber-verify: ...`) | 60:60 | `edr_t` | default | runs once (`wait=exit`) |
 | `amber-vehicle-sim` | `vehicle-sim -p 5555` | 62:64 | `sim_t` | sets its own | restart |
 | `amber-recorder` | `edr-recorder -d /data/edr` | 60:60 (60,64) | `edr_t` | FIFO 63 (its own), CPU 0 | restart |
-| `amber-edr-mgr` | `edr-mgr` (mounts `/dev/edr`, then moves itself to `edrmgr_run_t`) | 61:61 (61,60) | `edrmgr_t` | default | restart |
+| `amber-edr-mgr` | `edr-mgr -r 65 -M 66` (mounts `/dev/edr` as `root:edrread` 0550, erase also needs group `edrmaint`; then moves itself to `edrmgr_run_t`) | 61:61 (61,60) | `edrmgr_t` | default | restart |
 | `amber-decoy` | `decoy-infotainment` | 63:63 | `infot_t` | RR 10, CPU 0 | none |
 
 Dependencies:
 - `amber-verify` waits for root-fs and pipe (the script uses a pipe).
 - `amber-vehicle-sim` waits for `amber-verify` and io-sock, and counts as up once `/dev/shmem/amber_vbus` exists.
-- `amber-recorder` waits for vehicle-sim.
+- `amber-recorder` waits for vehicle-sim, and counts as up once `/data/edr/pubkey` exists (it writes the key before it arms), so edr-mgr pins the key from its first request.
 - `edr-mgr` waits for the recorder and counts as up once `/dev/edr` exists.
 - The decoy waits for `edr-mgr`.
 
-The sealed records in `/data/edr` are mode 0444, but the directory is 0750, so only the `edr` group (edr-mgr) can reach them. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
+The recorder runs with `umask 027`: the sealed records and `pubkey` are 0440, `ignition` 0600 and `commit.log` 0640, and the directory is 0750, so only the `edr` group (edr-mgr) can read them and only the recorder can write. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
 
 ## Why `SECPOL=open` (with every Amber type restricted)
 
@@ -85,16 +85,19 @@ With this config:
 - The QNX platform types (slogger2, devb, io-sock, sshd, `user_root_t` ssh sessions, ...) boot unrestricted. Their privileges are recorded in `/dev/secpolgenerate/policy`.
 - Every Amber type is held to exactly the base policy: anything outside it is denied (and reported in `/dev/secpolgenerate/errors`), not merely learned. On the integration VM the Amber daemons ran with no entry in either file, so `amber.pol` is complete for them.
 - `infot_t` may connect to the log, the filesystem, the console and `edr-mgr`, but it has no `edr` permission, so every `secpol_check_permission()` in edr-mgr fails for it with `EPERM`.
-- Caveat: an *unrestricted* type passes every check (and the rule is learned). That is why the erase demo below uses the restricted `investigator_t` / `edrmaint_t` types instead of the root shell's `user_root_t`.
+- Caveat: an *unrestricted* type passes every secpol check (and the rule is learned). That covers the root shell (`user_root_t`), the login types of `qnxuser` and `user1`..`user6`, and `ssh_t`. So the `edr` class binds only the restricted types listed above. For everyone else, edr-mgr adds POSIX permissions as a second gate: `/dev/edr` and its files are `root:edrread` 0550/0440, and erase also needs euid 0 or the group `edrmaint`. A login that is not in `edrread` (user1..user6) gets `EACCES`. `qnxuser` (in `edrread`, as the policy's `read export` intends) can list and export but not erase.
 
-Erase / export demo (as root over ssh; `on -T` switches the type):
+Erase / export demo (as root over ssh; `on -T` switches the type, `on -u <name>` also sets that user's groups):
 ```
-on -T investigator_t -u 1000:1000 edr-ctl export 2 /tmp/e2.edr   # allowed (edr:export)
-on -T investigator_t -u 1000:1000 edr-ctl erase 2                # EPERM: no edr:erase
-on -T edrmaint_t     -u 1000:1000 edr-ctl erase 1                # EPERM: record is LOCKED
-on -T edrmaint_t     -u 1000:1000 edr-ctl erase 2                # EROFS: maintenance mode (-E) is off
-on -T infot_t        -u 1000:1000 cat /dev/edr/list              # EPERM: no edr:read
+on -T investigator_t -u qnxuser edr-ctl export 1 /tmp/e1.edr    # allowed (edr:export)
+on -T investigator_t -u qnxuser edr-ctl erase 2                 # EPERM: no edr:erase
+on -T edrmaint_t     -u edrtech edr-ctl erase 1                 # EPERM: event 1 is LOCKED
+on -T edrmaint_t     -u edrtech edr-ctl erase 2                 # EROFS: maintenance mode (-E) is off
+on -T user_qnxuser_t -u qnxuser edr-ctl erase 2                 # EPERM: not in group edrmaint
+on -T user_user1_t   -u user1   cat /dev/edr/list               # EACCES: not in group edrread
+on -T infot_t        -u 1000:1000 cat /dev/edr/list             # EPERM: no edr:read
 ```
+An approved erase (edr-mgr started with `-E` and write access to the store, `edr:erase`, the maintenance group, an unlocked event whose files verify) does not delete anything. It replaces each file of the event with a *tombstone*: the samples are zeroed, but the sequence number, hash, signature and `prev_hash` are kept. The hash chain and the sequence still verify (`edr-verify` prints `ERASED (tombstone, chain intact)`, `/dev/edr/list` prints `ERASED`), and a second erase returns `EALREADY`. Deleting the file instead would break the chain for every later event, and the boot check would fail from then on. The image's edr-mgr runs without `-E` and has read-only access, so on the image every erase is refused.
 
 To change the config or policy without rebuilding (a rebuild wipes `/data`):
 1. As root, edit `/data/var/secpol/config` on the target, and/or compile the policy in the container (`secpolcompile -o secpol.bin amber.pol`) and copy it over `/data/var/secpol/secpol.bin`. Both are root-only (directory 0755, config 0644). `mkqnximage`'s own default is 0777/0666, which would let any local user, the decoy included, rewrite the policy that `secpolgenerate` loads at the next boot (for example mark `infot_t` unrestricted), so `data_files.amber` overrides it.
@@ -118,14 +121,30 @@ To build a secure image:
 - `ls -l /dev/shmem/amber_vbus`: should be `rw-rw----` `vsim:vbus`. `ls -ld /data/edr`: should be `drwxr-x---` `edr:edr`.
 - As root over ssh: `cat /dev/edr/list` and `edr-ctl list` work. `edrmaint_t` is the only type allowed to erase, and a locked record is still refused (see the demo above). `host/server.mjs` still reads records through `/data/bin/edr-verify`.
 
+## Known limitations
+
+- **Open mode, not secure.** The image is `--secpol=open` with the Amber types restricted; QNX platform types and login types are unrestricted (see above). The POSIX groups on `/dev/edr` are what bind those. A secure image needs a complete policy (see "To build a secure image").
+- **Root is trusted.** `user_root_t` is unrestricted and euid 0 passes the POSIX gate; root can also edit the secpol config and the store directly.
+- **The pinned key is not an independent trust anchor.** The recorder writes `/data/edr/pubkey` from `/data/edr/.key` at every start, and edr-mgr and `edr-verify` pin that file. Whoever gets uid `edr` (or root) can replace `.key` and re-sign the whole chain. A production system would provision the public key read-only in the IFS or `/system` and refuse a store whose `pubkey` differs. On a fresh image the key is created on the target at first boot, so it cannot be baked in yet.
+- **A tombstone proves the chain, not the reason.** Anyone with write access to the store could turn an unlocked file into a tombstone (the same power as deleting it), and a tombstone's `LOCKED` flag is not covered by a hash that can still be recomputed.
+- **Shared data partition.** `/data/edr` shares the 60 MB `/data` partition with world-writable `/tmp` (`/data/var/tmp`). The recorder keeps a 16-file space reserve (`/data/edr/.reserve`, real blocks); when a commit fails with `ENOSPC` it gives back three files' worth and retries. That covers a few events after someone fills the partition, not an unlimited number, and the reserve is topped up only when the recorder restarts. The production answer is a separate evidence partition, which `mkqnximage` does not offer (it builds exactly boot, system and data).
+- **Unauthenticated simulator command channel.** vehicle-sim takes `scenario <name>` on its telemetry port (all interfaces; QEMU forwards it to the host) without authentication. Anyone who can reach the port can make the recorder seal and lock a fabricated crash, and locked events can never be erased. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no `io_sock_t` channel rule, so the decoy cannot reach it. It serves one client at a time.
+- **Denial log.** Denials go to edr-mgr's own slog2 buffer (`denials`, 16 pages), rate limited per client pid, request and reason (the first 3, then at 10, 100, 1000 repeats). Many distinct pids could still rotate it. The `infot_t` channel rule to edr-mgr stays so that the decoy's requests are visibly refused.
+- **iousb** fails under stock open mode ("Permission denied", `io_usb_t` needs `iofunc/exec`); unrelated to Amber.
+- **Power-Safe `/data`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder.
+- Untested on target: `SECPOL=no`, `SLM=no`, `secure`, aarch64.
+
 ## Verified on the x86_64 QEMU VM (SECPOL=open, SLM=yes)
 
-- Boot: `amber-verify: PASS`, then vehicle-sim (`sim_t`, 62:64, 20f), edr-recorder (`edr_t`, 60:60, 63f), edr-mgr (`edrmgr_run_t`, 61:61) and the decoy (`infot_t`, 63:63, 10r) all running; no rule for an Amber type in `/dev/secpolgenerate/policy`.
-- Crashes sent through the dashboard (`POST /api/scenario`) produce records that verify; each was committed within our own 150 ms deadline (recorder log line).
-- `/dev/edr/list` lists them; `investigator_t` export and root `cat /dev/edr/<seq>` are byte-identical to the files and verify with `edr-verify`.
-- Decoy: 8 attempts per round, all blocked (4x `EACCES` by file/shm permissions, 4x `EPERM` by edr-mgr's `edr:read` check), 0 allowed; denials in `slog2info -b edr_mgr` and `slog2info -b decoy`.
-- Erase: `investigator_t` → `EPERM` (no `edr:erase`); `edrmaint_t` → `EPERM` on a locked record, `EROFS` on an unlocked one (maintenance mode off).
-- `slay -9` of vehicle-sim, edr-recorder or edr-mgr: SLM restarts it and a new crash is recorded.
-- Power cut (kill QEMU) and reboot: all records persist and the boot check passes.
+- Boot: `amber-verify: PASS`, then vehicle-sim (`sim_t`, 62:64), edr-recorder (`edr_t`, 60:60, 63f), edr-mgr (`edrmgr_run_t`, 61:61, "key pinned") and the decoy (`infot_t`, 63:63, 10r).
+- Crashes sent through the dashboard (`POST /api/scenario`) produce a phase-1 and a phase-2 file per event, and both verify; each phase-1 commit was within our own deadline (recorder log line).
+- `/dev/edr` is `root:edrread`; `/dev/edr/list` lists every file; an `investigator_t` export is byte-identical to `event_000001_full.edr`. `/dev/edr/01` is `ENOENT` and `/dev/edr/1/` is `ENOTDIR`. Write, `rm` and `chmod` give "Read-only file system".
+- Decoy: 8 attempts per round, all blocked (4x `EACCES` by file/shm permissions, 4x `EPERM` by edr-mgr's `edr:read` check), 0 allowed.
+- `/data/var/secpol` is `root` 0755 with `config` 0644; as `infot_t`/uid 63, appending to the config, creating a file there and replacing `secpol.bin` all fail with "Permission denied".
+- Erase: the table of the demo above, each with the stated result. On a copy of the store with a test edr-mgr (`-E`), erasing unlocked event 2 gave tombstones; `edr-verify` still passed with 0 failures, and a second erase gave `EALREADY`.
+- `slay -9` of vehicle-sim, edr-recorder and edr-mgr: SLM restarts them, the recorder logs "(restarted in the same boot)" and keeps ignition cycle 1, and the next event (3) is recorded with ignition cycle 1.
+- `/data` filled to 100% by uid 63 through `/tmp`: event 4 was still committed (both phases) from the space reserve, and it verifies.
+- Power cut (kill QEMU) and reboot: all 8 files verify at boot, and the recorder comes up with next seq 5 and ignition cycle 2.
+- `slog2info -b edr_mgr`: the start-up line stays in buffer `edr_mgr`; denials are in buffer `denials`, rate limited.
 
 Note: vehicle-sim serves one telemetry client at a time, so while the dashboard (`host/server.mjs`) is connected to port 5555, send scenarios through the dashboard rather than a second TCP client.

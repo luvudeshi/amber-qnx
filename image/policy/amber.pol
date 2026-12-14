@@ -92,6 +92,11 @@ allow edrmgr_run_t self:ability { nonroot public_channel };
 
 # ---------------------------------------------------------------------------
 # Evidence access (the edr class). infot_t is deliberately absent.
+# In open mode these rules bind only the types marked "restricted" in the
+# secpolgenerate config; an unrestricted type (root's shell, the other login
+# types, platform types) passes every check. edr-mgr therefore also applies
+# POSIX permissions (-r edrread: /dev/edr is root:edrread 0550; -M edrmaint:
+# erase needs euid 0 or that group), see image/README.md.
 # ---------------------------------------------------------------------------
 allow { console_t user_root_t user_qnxuser_t investigator_t } edr_server:edr { read export };
 allow edrmaint_t edr_server:edr { read export erase };

@@ -2,3 +2,4 @@ edr:x:__AMBER_EDR_ID__:__AMBER_EDR_ID__:Amber EDR recorder:/data/edr:/bin/false
 edrmgr:x:__AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__:Amber evidence manager:/:/bin/false
 vsim:x:__AMBER_SIM_ID__:__AMBER_VBUS_GID__:Amber vehicle simulator:/:/bin/false
 infot:x:__AMBER_INFOT_ID__:__AMBER_INFOT_ID__:Untrusted infotainment decoy:/:/bin/false
+edrtech:x:__AMBER_TECH_ID__:__AMBER_MAINT_GID__:Amber service technician (erase demo):/:/bin/false
