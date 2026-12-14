@@ -2,5 +2,5 @@ edr::__AMBER_EDR_ID__:edrmgr
 edrmgr::__AMBER_EDRMGR_ID__:
 infot::__AMBER_INFOT_ID__:
 vbus::__AMBER_VBUS_GID__:vsim,edr
-edrread::__AMBER_READ_GID__:root,qnxuser
-edrmaint::__AMBER_MAINT_GID__:
+edrread::__AMBER_READ_GID__:root,qnxuser,edrtech
+edrmaint::__AMBER_MAINT_GID__:edrtech

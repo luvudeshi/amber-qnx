@@ -34,11 +34,15 @@
     SLMTYPE_P(edr_t)
     AMBER_SLM_ABLE(mem_lock)
     <SLM:repair>restart</SLM:repair>
+    <!-- the recorder (re)writes pubkey before it arms: edr-mgr starts after it,
+         so it pins the key from the start instead of later -->
+    <SLM:waitfor wait="pathname">__AMBER_EDR_DIR__/pubkey</SLM:waitfor>
   </SLM:component>
 #if defined(__AMBER_HAVE_EDR_MGR__)
   <SLM:component name="amber-edr-mgr">
     <SLM:depend state="stateless">amber-recorder</SLM:depend>
     <SLM:command>__AMBER_BIN__/edr-mgr</SLM:command>
+    <SLM:args>-r __AMBER_READ_GID__ -M __AMBER_MAINT_GID__</SLM:args>
     <SLM:user>__AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__</SLM:user>
     <SLM:groups>__AMBER_EDRMGR_ID__,__AMBER_EDR_ID__</SLM:groups>
     <SLM:envvar>__AMBER_SECPOL_ENV__</SLM:envvar>
