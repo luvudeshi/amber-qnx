@@ -29,6 +29,13 @@
 # First build only:      host/qemu/provision-edr-disk.sh <vm-dir>
 #
 # Environment knobs (default in brackets):
+#   PROFILE=open|hardened            [open]   hardened: QTD-signed read-only
+#                                    /system mounted trusted, pathtrust
+#                                    (procnto -qt), the recorder public key
+#                                    pinned in /system/etc/amber/pubkey, the
+#                                    decoy's flood round. Never in build/vm:
+#                                    use its own vm-dir (build/vm-hardened)
+#                                    and evidence disk. See docs/security.md.
 #   SECPOL=open|develop|secure|no   [open]   see image/README.md
 #   SLM=yes|no                       [yes]    no: start from post_startup.sh
 #   POLICY=<file>                    [image/policy/amber.pol]
@@ -37,6 +44,15 @@
 #   ARCH=x86_64|aarch64le            [x86_64]
 #   DATA_SIZE=<MiB>                  [mkqnximage default, 60]
 #   SKIP_COMPILE=1                   use the binaries already in build/<arch>
+#   LEARNED=<file>                   [secure: image/policy/platform-learned.pol]
+#                                    platform rules learned by secpolgenerate on
+#                                    an open image of the same profile, appended
+#                                    to POLICY (a secure image needs both)
+#   PUBKEY=<file>                    [hardened: <vm-dir>/local/misc_files/amber_pubkey]
+#                                    the recorder's 32-byte public key, read
+#                                    once from /data/edr/pubkey after the
+#                                    evidence disk was provisioned; pinned in
+#                                    /system/etc/amber/pubkey when it exists
 #   MKQNXIMAGE_ARGS="..."            extra mkqnximage options
 #   AMBER_CONTAINER=<name>           [amber-qnx-build]
 #
@@ -50,6 +66,7 @@ VM="${1:-$ROOT/build/vm}"
 mkdir -p "$VM"
 VM="$(cd "$VM" && pwd)"
 
+PROFILE="${PROFILE:-open}"
 SECPOL="${SECPOL:-open}"
 SLM="${SLM:-yes}"
 ARCH="${ARCH:-x86_64}"
@@ -62,7 +79,23 @@ say()  { printf '\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33mwarning: %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 
+case "$PROFILE" in open|hardened) ;; *) die "PROFILE must be open or hardened";; esac
 case "$SECPOL" in open|develop|secure|no) ;; *) die "SECPOL must be open, develop, secure or no";; esac
+[ "$PROFILE" = hardened ] && [ "$VM" = "$ROOT/build/vm" ] &&
+    die "PROFILE=hardened never builds into build/vm: give it its own vm-dir (build/vm-hardened)"
+LEARNED="${LEARNED:-}"
+if [ "$SECPOL" = secure ] && [ -z "$LEARNED" ] && [ -f "$ROOT/image/policy/platform-learned.pol" ]; then
+    LEARNED="$ROOT/image/policy/platform-learned.pol"
+fi
+[ -z "$LEARNED" ] || [ -f "$LEARNED" ] || die "no learned policy file: $LEARNED"
+PUBKEY="${PUBKEY:-}"
+[ "$PROFILE" = hardened ] && [ -z "$PUBKEY" ] && PUBKEY="$VM/local/misc_files/amber_pubkey"
+if [ -n "$PUBKEY" ] && [ -f "$PUBKEY" ]; then
+    [ "$(wc -c < "$PUBKEY" | tr -d ' ')" = 32 ] || die "$PUBKEY is not a 32-byte public key"
+    PUBKEY="$(cd "$(dirname "$PUBKEY")" && pwd)/$(basename "$PUBKEY")"
+else
+    PUBKEY=""
+fi
 case "$SLM" in yes|no) ;; *) die "SLM must be yes or no";; esac
 case "$VM" in "$HOME"/*) ;; *) die "vm-dir must be under \$HOME (the container only mounts \$HOME)";; esac
 [ -f "$POLICY" ] || die "no policy file: $POLICY"
@@ -113,13 +146,48 @@ say "Staging image/ into $VM/local"
 mkdir -p "$VM/local/snippets" "$VM/local/policy"
 rm -f "$VM/local/snippets/"*.amber "$VM/local/snippets/definitions.zz_amber_build"
 cp "$ROOT/image/snippets/"* "$VM/local/snippets/"
-cp "$POLICY" "$VM/local/policy/amber.pol"
+if [ -n "$LEARNED" ]; then
+    # base policy first, then the platform rules secpolgenerate learned
+    { cat "$POLICY"; echo; echo "# ===== learned: $(basename "$LEARNED") ====="; cat "$LEARNED"; } \
+        > "$VM/local/policy/amber.pol"
+else
+    cp "$POLICY" "$VM/local/policy/amber.pol"
+fi
+if [ "$PROFILE" = hardened ]; then
+    # QTD signing key pair for /system. mkqnximage's opt_qtd only generates
+    # one when it is missing; make it here with the host's openssl so the
+    # private key never depends on the container. It stays in build/ (git
+    # ignores build/): never commit it.
+    MF="$VM/local/misc_files"
+    mkdir -p "$MF"
+    if [ ! -s "$MF/qtd_private_key.pem" ] || [ ! -s "$MF/qtd_public_key.pem" ]; then
+        OSSL="$(command -v openssl || true)"
+        [ -x /opt/homebrew/bin/openssl ] && OSSL=/opt/homebrew/bin/openssl
+        [ -n "$OSSL" ] || die "PROFILE=hardened needs openssl on the host to make the QTD key"
+        say "Generating the QTD signing key (Ed448) in $MF"
+        (umask 077 && "$OSSL" genpkey -algorithm ed448 -outform PEM -out "$MF/qtd_private_key.pem")
+        "$OSSL" pkey -in "$MF/qtd_private_key.pem" -pubout -out "$MF/qtd_public_key.pem"
+    fi
+    chmod 600 "$MF/qtd_private_key.pem"
+    [ -n "$PUBKEY" ] || warn "no recorder public key ($VM/local/misc_files/amber_pubkey): /system/etc/amber/pubkey is not pinned in this build"
+fi
 {
     echo "#define __AMBER_HOST_BIN__ $ROOT/$OUT"
     [ $HAVE_MGR = 1 ] && echo "#define __AMBER_HAVE_EDR_MGR__"
     [ $HAVE_DECOY = 1 ] && echo "#define __AMBER_HAVE_DECOY__"
     [ $HAVE_CTL = 1 ] && echo "#define __AMBER_HAVE_EDR_CTL__"
-    true
+    if [ "$PROFILE" = hardened ]; then
+        echo "#define __AMBER_HARDENED__"
+        echo "#define __AMBER_DECOY_ARGS__ -C 0 -f 200"
+    else
+        echo "#define __AMBER_DECOY_ARGS__ -C 0"
+    fi
+    if [ -n "$PUBKEY" ]; then
+        echo "#define __AMBER_PINNED_KEY__ $PUBKEY"
+        echo "#define __AMBER_MGR_KEY_ARGS__ -k __AMBER_PINNED_KEY_PATH__"
+    else
+        echo "#define __AMBER_MGR_KEY_ARGS__"
+    fi
 } > "$VM/local/snippets/definitions.zz_amber_build"
 # Snippets removed or renamed in image/snippets would otherwise linger here.
 rm -f "$VM/output/option_files/"*amber* 2>/dev/null || true
@@ -130,7 +198,7 @@ if [ "$SECPOL" != no ]; then
     in_container "$VM/local/policy" "secpolcompile -o amber.lint.bin amber.pol && rm -f amber.lint.bin" ||
         die "policy does not compile: $POLICY"
     POLARG="$VM/local/policy/amber.pol"
-    [ "$SECPOL" = secure ] && [ "$POLICY" = "$ROOT/image/policy/amber.pol" ] &&
+    [ "$SECPOL" = secure ] && [ -z "$LEARNED" ] && [ "$POLICY" = "$ROOT/image/policy/amber.pol" ] &&
         warn "SECPOL=secure with the base policy only: the image will not boot (see image/README.md)"
 fi
 
@@ -140,6 +208,7 @@ if [ -f "$KEY" ]; then IDENT="$KEY"; else warn "no $KEY: image has no ssh key lo
 ARGS=(--type=qemu "--arch=$ARCH" --hostname=amber "--ssh-ident=$IDENT"
       "--secpol=$SECPOL" "--policy=$POLARG" "--slm=$SLM" --noprompt)
 [ -n "${DATA_SIZE:-}" ] && ARGS+=("--data-size=$DATA_SIZE")
+[ "$PROFILE" = hardened ] && ARGS+=(--qtd=yes --pathtrust=yes)
 # shellcheck disable=SC2206
 [ -n "${MKQNXIMAGE_ARGS:-}" ] && ARGS+=(${MKQNXIMAGE_ARGS})
 ARGS+=(--build)
@@ -189,15 +258,30 @@ if [ "$SECPOL" = open ] || [ "$SECPOL" = develop ]; then
         "awk '/^\\[[^]]*\\] *var\\/secpol\$/{if(!n++)f=(\$0 ~ /dperms=0755/)} END{exit !f}' '$B/data.build'"
     check "secpolgenerate config is root-only (0644)" \
         "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{if(!n++)f=(\$0 ~ /perms=0644/)} END{exit !f}' '$B/data.build'"
-    for t in sim_t edr_t edrmgr_t edrmgr_run_t infot_t investigator_t edrmaint_t; do
+    for t in sim_t edr_t edr_run_t edrmgr_t edrmgr_run_t infot_t investigator_t edrmaint_t; do
         check "secpolgenerate config restricts $t" \
             "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{n++} n==1 && /^type $t restricted/{f=1} END{exit !f}' '$B/data.build'"
     done
 fi
+if [ "$SECPOL" = secure ]; then
+    check "policy in the IFS (secure mode)" "grep -q 'secpol.bin=' '$B/ifs.build'"
+    check "no secpolgenerate in secure mode" "! grep -q 'secpolgenerate' '$B/ifs.build'"
+fi
+if [ "$PROFILE" = hardened ]; then
+    check "QTD: /system is a signed QTD container (partition type 185)" \
+        "grep -q '^OPT_QTD=.yes' '$VM/output/options' && grep -q '__SYS_PART_TYPE__ 185' '$VM/output/inc/diskoptions.inc'"
+    check "QTD: public key and fs-qtd.so in the IFS" \
+        "grep -q 'qtd_public_key.pem=' '$B/ifs.build' && grep -q 'fs-qtd.so' '$B/ifs.build'"
+    check "pathtrust: procnto -qt" "grep -q '^OPT_PATHTRUST=.yes' '$VM/output/options' && grep -q 'procnto[^ ]* .*-qt' '$B/ifs.build'"
+    check "pathtrust: /system mounted trusted" "grep -q -- '-o trusted' '$B/mount_fs.sh'"
+    if [ -n "$PUBKEY" ]; then
+        check "recorder key pinned in /system/etc/amber/pubkey" "grep -q 'etc/amber/pubkey=$PUBKEY' '$B/system.build'"
+    fi
+fi
 [ $fail = 0 ] || die "image checks failed"
 
 echo
-say "Image ready: $VM (SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY edr-ctl=$HAVE_CTL)"
+say "Image ready: $VM (PROFILE=$PROFILE SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY edr-ctl=$HAVE_CTL)"
 if [ ! -f "$VM/edr-raw.img" ]; then
     echo "    evidence disk: none yet. Create and format it once (boots the VM):"
     echo "           host/qemu/provision-edr-disk.sh $VM"

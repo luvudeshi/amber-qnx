@@ -28,7 +28,8 @@ attribute edr_server;           # edr-mgr in either phase; object type of edr ch
 attribute amber_svc;            # Amber daemons
 
 type sim_t, amber_svc;          # vehicle-sim: simulated vehicle bus + telemetry
-type edr_t, amber_svc;          # edr-recorder and the boot-time edr-verify
+type edr_t, amber_svc;          # edr-recorder (set-up) and the boot-time edr-verify
+type edr_run_t, amber_svc;      # edr-recorder after secpol_transition_type(NULL, NULL, 0)
 type edrmgr_t, edr_server, amber_svc;     # edr-mgr while it attaches /dev/edr
 type edrmgr_run_t, edr_server, amber_svc; # edr-mgr after secpol_transition_type(NULL, NULL, 0)
 type infot_t;                   # decoy-infotainment: untrusted, nothing over the edr class
@@ -37,6 +38,8 @@ type edrmaint_t;                # service tooling: the only type that may erase
 
 # edr-mgr drops the pathspace ability once /dev/edr is attached.
 derive_type edrmgr_t run edrmgr_run_t;
+# edr-recorder drops mem_lock once its memory is locked and its ticker runs.
+derive_type edr_t run edr_run_t;
 
 # ---------------------------------------------------------------------------
 # Platform types used by mkqnximage (SLM / startup.sh). They are declared only
@@ -66,8 +69,10 @@ ability network/jailroot allow { root nonroot };
 # ---------------------------------------------------------------------------
 # Logging, the filesystems, the console/ptys and pipes for every Amber process.
 allow { amber_svc infot_t investigator_t edrmaint_t } { slogger2_t devb_t devc_con_t devc_pty_t pipe_t }:channel connect;
-# Private timer/pulse channels (the recorder's 10 ms ticker).
+# Private timer/pulse channels (the recorder's 10 ms ticker). The ticker's
+# channel is created under edr_t, before the recorder moves to edr_run_t.
 allow { sim_t edr_t } self:channel connect;
+allow edr_run_t edr_t:channel connect;
 # The recorder creates its signing key seed from /dev/urandom on first start
 # (random_t channel) and keeps it in /data/edr/.key across boots.
 allow edr_t random_t:channel connect;
@@ -83,8 +88,11 @@ allow { infot_t investigator_t edrmaint_t console_t user_root_t user_qnxuser_t s
 # ---------------------------------------------------------------------------
 # Abilities and path attachments
 # ---------------------------------------------------------------------------
-# edr-recorder: mlockall() as a non-root user (SCHED_FIFO 63 is unprivileged).
-allow edr_t self:ability { nonroot mem_lock };
+# edr-recorder: mlockall() as a non-root user (SCHED_FIFO 63 is unprivileged),
+# then it moves itself to edr_run_t, which has no mem_lock (and the recorder
+# also denies and locks mem_lock and the other abilities it never needs).
+allow edr_t self:ability { nonroot mem_lock settypeid:edr_run_t };
+allow edr_run_t self:ability { nonroot };
 
 # edr-mgr: attach /dev/edr as a non-root user, then drop to edrmgr_run_t.
 allow_attach edrmgr_t /dev/edr;

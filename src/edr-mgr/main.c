@@ -34,9 +34,9 @@
  *   be in that group), and otherwise only root clients are allowed.
  *
  * Privilege drop after attaching: -U (setuid), then
- * secpol_transition_type(NULL, NULL, 0) (derive_type edrmgr_t run ...). If no
- * policy is in force, the dangerous procmgr abilities (pathspace, spawn,
- * setuid, ...) are denied and locked instead.
+ * secpol_transition_type(NULL, NULL, 0) (derive_type edrmgr_t run ...). Then,
+ * with or without a policy, the dangerous procmgr abilities (pathspace, spawn,
+ * setuid, ...) are denied and locked.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -785,9 +785,11 @@ static int edr_devctl(resmgr_context_t *ctp, io_devctl_t *msg, struct edr_ocb *o
 
 /* ---------------------------------------------------------------- start-up */
 
-static void drop_abilities(void)
+static void drop_abilities(int transitioned)
 {
-    /* No policy in force: lock away what a read-only server never needs. */
+    /* Lock away what a read-only server never needs. With a policy the type
+     * transition already removed them; denying and locking them as well means
+     * a later policy change cannot hand them back to this process. */
     static const unsigned ids[] = {
         PROCMGR_AID_PATHSPACE, PROCMGR_AID_SPAWN, PROCMGR_AID_FORK,
         PROCMGR_AID_SETUID, PROCMGR_AID_SETGID, PROCMGR_AID_SPAWN_SETUID,
@@ -800,7 +802,8 @@ static void drop_abilities(void)
         if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY |
                                PROCMGR_AOP_LOCK | ids[i], PROCMGR_AID_EOL) != EOK)
             bad++;
-    LOG(SLOG2_INFO, "no secpol type transition; denied+locked %u abilities (%d failed)",
+    LOG(SLOG2_INFO, "%s; denied+locked %u abilities (%d failed)",
+        transitioned ? "secpol type transition done" : "no secpol type transition",
         (unsigned)(sizeof ids / sizeof ids[0]), bad);
 }
 
@@ -931,8 +934,7 @@ int main(int argc, char **argv)
         return 1;
     const char *start_type = type_name(g_otype);
     int transitioned = secpol_transition_type(NULL, NULL, 0) == 0;
-    if (!transitioned)
-        drop_abilities();
+    drop_abilities(transitioned);
 
     LOG(SLOG2_NOTICE, "serving %s for %s: policy id 0x%x, type %u/%s%s%s, uid %d, "
         "reader gid %ld, maintenance gid %ld, erase %s, key %s", mount, g_dir,

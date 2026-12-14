@@ -10,10 +10,10 @@ waitfor /dev/shmem/amber_vbus 10
 on -u __AMBER_EDR_ID__:__AMBER_EDR_ID__,__AMBER_VBUS_GID__ -C 0 SUBST_P(-T edr_t) AMBER_ON_ABLE(mem_lock) __AMBER_BIN__/amber-recorder-start -d __AMBER_EDR_DIR__ &
 waitfor __AMBER_EDR_DIR__/pubkey 10
 #if defined(__AMBER_HAVE_EDR_MGR__)
-on -u __AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__,__AMBER_EDR_ID__ SUBST_P(-T edrmgr_t) AMBER_ON_ABLE(pathspace) -e SECPOL_edr_read_GID=__AMBER_READ_GID__ -e SECPOL_edr_export_GID=__AMBER_READ_GID__ -e SECPOL_edr_erase_GID=__AMBER_MAINT_GID__ __AMBER_BIN__/edr-mgr -r __AMBER_READ_GID__ -M __AMBER_MAINT_GID__ &
+on -u __AMBER_EDRMGR_ID__:__AMBER_EDRMGR_ID__,__AMBER_EDR_ID__ SUBST_P(-T edrmgr_t) AMBER_ON_ABLE(pathspace) -e SECPOL_edr_read_GID=__AMBER_READ_GID__ -e SECPOL_edr_export_GID=__AMBER_READ_GID__ -e SECPOL_edr_erase_GID=__AMBER_MAINT_GID__ __AMBER_BIN__/edr-mgr -r __AMBER_READ_GID__ -M __AMBER_MAINT_GID__ __AMBER_MGR_KEY_ARGS__ &
 waitfor /dev/edr 10
 #endif
 #if defined(__AMBER_HAVE_DECOY__)
-on -u __AMBER_INFOT_ID__:__AMBER_INFOT_ID__ -p 10r -C 0 SUBST_P(-T infot_t) __AMBER_BIN__/decoy-infotainment &
+on -u __AMBER_INFOT_ID__:__AMBER_INFOT_ID__ -p 10r -C 0 SUBST_P(-T infot_t) __AMBER_BIN__/decoy-infotainment __AMBER_DECOY_ARGS__ &
 #endif
 #endif

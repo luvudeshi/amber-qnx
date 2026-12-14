@@ -21,6 +21,12 @@
  *   -P sets the loop's SCHED_FIFO priority and the timer pulse's priority
  *      (default 63). Run it below a CPU hog only as a negative control.
  *
+ * Privilege drop (QNX): once memory is locked, the key is loaded and the
+ * ticker runs, the recorder moves itself to its derived secpol type
+ * (derive_type edr_t run edr_run_t: no mem_lock, nothing but nonroot), and
+ * denies and locks the procmgr abilities it never needs again, so neither a
+ * policy change nor a later bug can hand them back.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
@@ -30,6 +36,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __QNX__
+#include <secpol/secpol.h>
+#include <sys/procmgr.h>
+#endif
 
 #include "edr_store.h"
 #include "platform.h"
@@ -141,6 +151,43 @@ static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
     close(fd);
 }
 
+#ifdef __QNX__
+/* Set-up is done: leave edr_t for edr_run_t, then deny and lock what the
+ * loop never needs (mem_lock included: the memory is already locked). */
+static void drop_privileges(void)
+{
+    /* the policy (if any) is /proc/boot/secpol.bin; under secpolgenerate
+     * (open/develop images) libsecpol finds it on its own */
+    if (!secpol_open(NULL, SECPOL_USE_AS_DEFAULT) && errno != EBUSY)
+        fprintf(stderr, "edr-recorder: no security policy file (%s)\n", strerror(errno));
+    const char *from = secpol_get_type_name(NULL, secpol_type_id());
+    char from_name[48];
+    snprintf(from_name, sizeof from_name, "%s", from ? from : "-");
+    int transitioned = secpol_transition_type(NULL, NULL, 0) == 0;
+    int terr = errno;
+    static const unsigned ids[] = {
+        PROCMGR_AID_MEM_LOCK, PROCMGR_AID_PATHSPACE, PROCMGR_AID_SPAWN,
+        PROCMGR_AID_FORK, PROCMGR_AID_SETUID, PROCMGR_AID_SETGID,
+        PROCMGR_AID_SPAWN_SETUID, PROCMGR_AID_SPAWN_SETGID, PROCMGR_AID_MEM_PHYS,
+        PROCMGR_AID_IO, PROCMGR_AID_INTERRUPT, PROCMGR_AID_REBOOT,
+        PROCMGR_AID_CLOCKSET, PROCMGR_AID_SETTYPEID, PROCMGR_AID_MAC_POLICY,
+        PROCMGR_AID_SIGNAL,
+    };
+    unsigned bad = 0, n = (unsigned)(sizeof ids / sizeof ids[0]);
+    for (unsigned i = 0; i < n; i++)
+        if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY |
+                               PROCMGR_AOP_LOCK | ids[i], PROCMGR_AID_EOL) != EOK)
+            bad++;
+    const char *to = secpol_get_type_name(NULL, secpol_type_id());
+    if (transitioned)
+        fprintf(stderr, "edr-recorder: privileges dropped: type %s -> %s, %u abilities "
+                "denied and locked (%u failed)\n", from_name, to ? to : "-", n - bad, bad);
+    else
+        fprintf(stderr, "edr-recorder: no secpol type transition (%s): %u abilities denied "
+                "and locked (%u failed)\n", strerror(terr), n - bad, bad);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const char *dir = "/data/edr";
@@ -192,6 +239,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "edr-recorder: ticker: %s\n", strerror(-rc));
         return 1;
     }
+#ifdef __QNX__
+    drop_privileges();
+#endif
     fprintf(stderr, "edr-recorder: armed on %s, priority %d, dir %s, next seq %u, "
             "ignition cycle %u%s\n", plat_name(), prio, dir, rec.next_seq, rec.ignition_cycle,
             same_boot ? " (restarted in the same boot)" : "");

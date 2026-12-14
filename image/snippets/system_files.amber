@@ -14,6 +14,16 @@
 [uid=0 gid=0 perms=0755 -optional] bin/edr-ctl=__AMBER_HOST_BIN__/edr-ctl
 #endif
 
+#if defined(__AMBER_PINNED_KEY__)
+# The recorder's public key, read once from the provisioned evidence disk and
+# built into /system. On the hardened image /system is a signed QTD container
+# mounted read-only, so this copy cannot be replaced on the target: the boot
+# check and edr-mgr verify every record against it, not against
+# /data/edr/pubkey (which the recorder rewrites from .key).
+[uid=0 gid=0 dperms=0755 type=dir] etc/amber
+[uid=0 gid=0 perms=0444] etc/amber/pubkey=__AMBER_PINNED_KEY__
+#endif
+
 # The raw evidence disk (__AMBER_EDR_DEV__, the second disk that
 # host/qemu/run.sh attaches) holds /data/edr. The scripts below never format
 # it: host/qemu/provision-edr-disk.sh does that once. A disk that does not
@@ -130,6 +140,8 @@ exec __AMBER_BIN__/edr-recorder "$@"
 # Boot-time evidence check. Runs as user edr before the recorder starts.
 # -K: a store that holds records must have a pubkey to pin them against; a
 # freshly provisioned, empty disk passes as cleanly absent.
+# With a key built into /system (hardened image) the records are checked
+# against that copy (-k), not against the one on the evidence disk.
 # Always exits 0 so the recorder still starts; the verdict goes to the console.
 [uid=0 gid=0 perms=0755] bin/amber-boot-verify = {
 #!/bin/sh
@@ -138,8 +150,14 @@ if [ $? -ne 0 ]; then
     echo "amber-verify: FAIL (evidence disk): $why"
     exit 0
 fi
-echo amber-verify: checking __AMBER_EDR_DIR__
-out=`__AMBER_BIN__/edr-verify -c -K -d __AMBER_EDR_DIR__ 2>&1`
+pin=
+if [ -f __AMBER_PINNED_KEY_PATH__ ]; then
+    pin="-k __AMBER_PINNED_KEY_PATH__"
+    echo amber-verify: checking __AMBER_EDR_DIR__ against the key in __AMBER_PINNED_KEY_PATH__
+else
+    echo amber-verify: checking __AMBER_EDR_DIR__
+fi
+out=`__AMBER_BIN__/edr-verify -c -K $pin -d __AMBER_EDR_DIR__ 2>&1`
 rc=$?
 echo "$out" | while read -r line; do echo "amber-verify: $line"; done
 if [ $rc -eq 0 ]; then

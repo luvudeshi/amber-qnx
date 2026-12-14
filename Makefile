@@ -82,8 +82,9 @@ $(OUT)/obj/common/monocypher/monocypher.o: src/common/monocypher/monocypher.c
 $(OUT)/vehicle-sim: $(OUT)/obj/vehicle-sim/main.o $(COMMON_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
+# QNX: the recorder moves to its derived secpol type after set-up (-lsecpol)
 $(OUT)/edr-recorder: $(OUT)/obj/edr-recorder/main.o $(COMMON_OBJ)
-	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) $(if $(filter 1,$(HOST)),,-lsecpol)
 
 $(OUT)/edr-verify: $(OUT)/obj/edr-verify/main.o $(COMMON_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)

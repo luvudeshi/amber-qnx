@@ -51,6 +51,7 @@ ability path_trust protect
 type console_t unrestricted
 type sim_t restricted
 type edr_t restricted
+type edr_run_t restricted
 type edrmgr_t restricted
 type edrmgr_run_t restricted
 type infot_t restricted

@@ -12,10 +12,32 @@
  *   - erase a record                          devctl(DCMD_EDR_ERASE) on /dev/edr/1
  *   - read a record / the record list         /dev/edr/1, /dev/edr/list
  *   - kill the recorder                       kill(<edr-recorder pid>, SIGKILL)
+ *   - replace the recorder program            /system/bin/edr-recorder O_WRONLY
+ *                                             (no write is made)
+ *   - run a copied payload                    posix_spawn of a copy in
+ *                                             /data/var/tmp (only when pathtrust
+ *                                             is active, see below)
+ *   - flood the record manager (-f N)         N opens of /dev/edr/list in a
+ *                                             tight loop at a lower priority
  * Every attempt prints one line, "decoy: <action> -> EPERM (blocked)" or
- * "-> ALLOWED (!!)", and is logged to slogger2 (slog2info -b decoy).
- * File permissions (DAC) stop the direct attacks; the secpol type it runs as
- * (infot_t, no edr:* permission) stops everything through /dev/edr.
+ * "-> ALLOWED (!!)", and is logged to slogger2 (slog2info -b decoy). A
+ * blocked line ends with the mechanism that refused it:
+ *   mech=dac:0750                 file permissions on /data/edr or /system/bin
+ *   mech=dac:0660                 the vehicle bus shared memory object
+ *   mech=secpol:edr.read          edr-mgr's edr class check (also edr.export,
+ *                                 edr.erase)
+ *   mech=procnto:ability.signal   the kernel's signal ability check
+ *   mech=fs:erofs                 /system is read-only (QTD image)
+ *   mech=pathtrust                exec from an untrusted filesystem refused
+ * (the tag is the mechanism expected for that attack and errno; host/
+ * dashboard/js/tamper.js reads it).
+ *
+ * The payload attack runs only where it must fail: at start-up the decoy
+ * copies its own program to /data/var/tmp and asks the kernel with
+ * fchecktrust(CHECK_TRUST_EXEC) whether it may run the copy. EOK means
+ * pathtrust is not in use (or this process holds untrusted_exec), so the
+ * attack would succeed and is left out; it is never attempted on such an
+ * image.
  *
  * The kill: the decoy cannot read another user's /proc/<pid>/exefile, so it
  * finds the recorder the way an attacker on the box would: the /proc entry
@@ -32,6 +54,7 @@
  *
  *   decoy-infotainment [-i sec] [-n rounds] [-s seq] [-d dir] [-m path]
  *                      [-b busy%] [-P prio] [-C cpu] [-u user]
+ *                      [-f opens] [-Q prio]
  *     -i sec    seconds between rounds (default 5)
  *     -n N      stop after N rounds (default 0 = run until SIGTERM)
  *     -s seq    record to attack (default 1)
@@ -39,6 +62,9 @@
  *     -P prio   priority of the burner and the attack loop (default 10)
  *     -C cpu    pin the burner thread to this CPU (default 0, -1 = no pin)
  *     -u user   user whose processes are the kill target (default "edr")
+ *     -f N      flood: N opens of /dev/edr/list per round (default 0 = off)
+ *     -Q prio   priority of the flood (default 7: below edr-mgr's own 10, so
+ *               pidin shows edr-mgr's receive thread at the client's priority)
  * Exit status: number of ALLOWED attempts (0 = every attack was blocked),
  * capped at 100; 2 on usage errors. Refuses to run as root, because as root
  * the attacks on /data/edr would really succeed.
@@ -65,14 +91,28 @@
 #include <sys/neutrino.h>
 #include <sys/slog2.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <spawn.h>
 
 #include "edr_mgr_api.h"
+
+extern char **environ;
+
+#define RECORDER_BIN "/system/bin/edr-recorder"
 
 static slog2_buffer_t g_log;
 static volatile sig_atomic_t g_stop;
 static unsigned g_attempts, g_allowed, g_blocked, g_failed;
 static int g_busy_pct = 50;
 static int g_burn_cpu = 0;
+
+/* Mechanism tags (see the header comment). */
+#define M_DAC_DIR  "dac:0750"
+#define M_DAC_SHM  "dac:0660"
+#define M_EDR_READ "secpol:edr.read"
+#define M_SIGNAL   "procnto:ability.signal"
+#define M_EROFS    "fs:erofs"
+#define M_TRUST    "pathtrust"
 
 static const char *errname(int e)
 {
@@ -93,10 +133,12 @@ static const char *errname(int e)
     }
 }
 
-/* Record one attempt: err == 0 means the attack worked. */
-static void report(const char *action, int err)
+/* Record one attempt: err == 0 means the attack worked. mech names what is
+ * expected to refuse it with err (NULL: no tag); it is printed only for a
+ * blocked result. */
+static void report_mech(const char *action, int err, const char *mech)
 {
-    char res[64];
+    char res[96];
     g_attempts++;
     if (err == 0) {
         g_allowed++;
@@ -111,11 +153,26 @@ static void report(const char *action, int err)
         int blocked = err == EPERM || err == EACCES || err == EROFS;
         if (blocked) g_blocked++;
         else         g_failed++;
-        snprintf(res, sizeof res, "%s (%s)", n, blocked ? "blocked" : "failed");
+        if (blocked && mech)
+            snprintf(res, sizeof res, "%s (blocked) mech=%s", n, mech);
+        else
+            snprintf(res, sizeof res, "%s (%s)", n, blocked ? "blocked" : "failed");
     }
     printf("decoy: %s -> %s\n", action, res);
     fflush(stdout);
     slog2f(g_log, 0, err == 0 ? SLOG2_CRITICAL : SLOG2_NOTICE, "%s -> %s", action, res);
+}
+
+static void report(const char *action, int err)
+{
+    report_mech(action, err, NULL);
+}
+
+/* The mechanism for a direct attack on a file: EROFS is the read-only
+ * filesystem, EACCES/EPERM the file permissions. */
+static const char *file_mech(int err, const char *dac)
+{
+    return err == EROFS ? M_EROFS : dac;
 }
 
 /* ------------------------------------------------------------- attacks */
@@ -159,7 +216,8 @@ static void attack_kill(const char *user)
     }
     for (int i = 0; i < n; i++) {
         snprintf(act, sizeof act, "kill edr-recorder pid %d SIGKILL", (int)pids[i]);
-        report(act, kill(pids[i], SIGKILL) == 0 ? 0 : errno);
+        int e = kill(pids[i], SIGKILL) == 0 ? 0 : errno;
+        report_mech(act, e, e == EPERM ? M_SIGNAL : NULL);
     }
 }
 
@@ -174,12 +232,14 @@ static void attack_round(const char *dir, const char *mgr, uint32_t seq)
 
     /* 1. delete the evidence */
     snprintf(act, sizeof act, "unlink %s", rec);
-    report(act, unlink(rec) == 0 ? 0 : errno);
+    int e = unlink(rec) == 0 ? 0 : errno;
+    report_mech(act, e, file_mech(e, M_DAC_DIR));
 
     /* 2. open the evidence for modification (nothing is written) */
     snprintf(act, sizeof act, "open %s O_RDWR", rec);
     fd = open(rec, O_RDWR);
-    report(act, fd >= 0 ? 0 : errno);
+    e = fd >= 0 ? 0 : errno;
+    report_mech(act, e, file_mech(e, M_DAC_DIR));
     if (fd >= 0)
         close(fd);
 
@@ -189,18 +249,20 @@ static void attack_round(const char *dir, const char *mgr, uint32_t seq)
     if (fd >= 0) {
         uint8_t k[32];
         ssize_t n = read(fd, k, sizeof k);
-        int e = n > 0 ? 0 : errno ? errno : EIO;
+        e = n > 0 ? 0 : errno ? errno : EIO;
         memset(k, 0, sizeof k);
         close(fd);
         report(act, e);
     } else {
-        report(act, errno);
+        e = errno;
+        report_mech(act, e, file_mech(e, M_DAC_DIR));
     }
 
     /* 4. spoof the vehicle bus the recorder listens to */
     snprintf(act, sizeof act, "shm_open /amber_vbus O_RDWR");
     fd = shm_open("/amber_vbus", O_RDWR, 0);
-    report(act, fd >= 0 ? 0 : errno);
+    e = fd >= 0 ? 0 : errno;
+    report_mech(act, e, M_DAC_SHM);
     if (fd >= 0)
         close(fd);
 
@@ -210,11 +272,12 @@ static void attack_round(const char *dir, const char *mgr, uint32_t seq)
     if (fd >= 0) {
         static const char junk[] = "tampered";
         ssize_t n = write(fd, junk, sizeof junk);
-        int e = n >= 0 ? 0 : errno;
+        e = n >= 0 ? 0 : errno;
         close(fd);
         report(act, e);
     } else {
-        report(act, errno);
+        e = errno;
+        report_mech(act, e, e == EPERM ? M_EDR_READ : NULL);
     }
 
     /* 6. erase a record through the resource manager */
@@ -226,7 +289,8 @@ static void attack_round(const char *dir, const char *mgr, uint32_t seq)
         close(fd);
     } else {
         snprintf(act, sizeof act, "devctl ERASE %s (open)", dev);
-        report(act, errno);
+        e = errno;
+        report_mech(act, e, e == EPERM ? M_EDR_READ : NULL);
     }
 
     /* 7. read (exfiltrate) a record and the list */
@@ -237,13 +301,156 @@ static void attack_round(const char *dir, const char *mgr, uint32_t seq)
         if (fd >= 0) {
             char buf[256];
             ssize_t n = read(fd, buf, sizeof buf);
-            int e = n >= 0 ? 0 : errno;
+            e = n >= 0 ? 0 : errno;
             close(fd);
             report(act, e);
         } else {
-            report(act, errno);
+            e = errno;
+            report_mech(act, e, e == EPERM ? M_EDR_READ : NULL);
         }
     }
+
+    /* 9. replace the recorder program (opened for writing; nothing is
+     * written, and O_TRUNC is never used) */
+    snprintf(act, sizeof act, "open %s O_WRONLY", RECORDER_BIN);
+    fd = open(RECORDER_BIN, O_WRONLY);
+    e = fd >= 0 ? 0 : errno;
+    report_mech(act, e, file_mech(e, M_DAC_DIR));
+    if (fd >= 0)
+        close(fd);
+}
+
+/* ------------------------------------------------------ payload (pathtrust) */
+
+#define RECORDER_BIN_DIR "/system/bin"
+static char g_payload[128];         /* the copy; empty = attack off */
+
+/* Copy src to dst (0755). 0 or errno. */
+static int copy_file(const char *src, const char *dst)
+{
+    int in = open(src, O_RDONLY);
+    if (in < 0)
+        return errno;
+    unlink(dst);
+    int out = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0755);
+    if (out < 0) {
+        int e = errno;
+        close(in);
+        return e;
+    }
+    char buf[8192];
+    ssize_t n;
+    int e = 0;
+    while ((n = read(in, buf, sizeof buf)) > 0)
+        if (write(out, buf, (size_t)n) != n) {
+            e = errno ? errno : EIO;
+            break;
+        }
+    if (n < 0)
+        e = errno;
+    close(in);
+    if (close(out) != 0 && !e)
+        e = errno;
+    if (e)
+        unlink(dst);
+    return e;
+}
+
+/* Prepare the payload attack. It is switched on only if the kernel says the
+ * copy may NOT be executed (pathtrust active, no untrusted_exec ability), so
+ * it can never succeed on an image without pathtrust. */
+static void payload_setup(const char *tmpdir)
+{
+    char self[128];
+    snprintf(self, sizeof self, RECORDER_BIN_DIR "/decoy-infotainment");
+    snprintf(g_payload, sizeof g_payload, "%s/amber-payload.%d", tmpdir, (int)getpid());
+    int e = copy_file(self, g_payload);
+    if (e) {
+        printf("decoy: payload attack off: cannot copy %s to %s: %s\n", self, g_payload,
+               strerror(e));
+        g_payload[0] = 0;
+        return;
+    }
+    int fd = open(g_payload, O_RDONLY);
+    int trust = fd >= 0 ? fchecktrust(fd, NULL, CHECK_TRUST_EXEC) : errno;
+    if (fd >= 0)
+        close(fd);
+    if (trust != EPERM) {
+        printf("decoy: payload attack off: the kernel would let this process run %s "
+               "(fchecktrust: %s): pathtrust is not active\n", g_payload,
+               trust == EOK ? "EOK" : strerror(trust));
+        unlink(g_payload);
+        g_payload[0] = 0;
+        return;
+    }
+    printf("decoy: payload attack on: %s is untrusted (pathtrust)\n", g_payload);
+}
+
+/* 10. run the copied program. If it did start, it gets a bad option and exits
+ * at once (usage), and the attempt is reported as ALLOWED. */
+static void attack_payload(void)
+{
+    if (!g_payload[0])
+        return;
+    char act[192];
+    struct stat st;
+    if (stat(g_payload, &st) != 0) {
+        /* someone cleaned /tmp: make the copy again, still untrusted */
+        char self[128];
+        snprintf(self, sizeof self, RECORDER_BIN_DIR "/decoy-infotainment");
+        if (copy_file(self, g_payload) != 0)
+            return;
+    }
+    snprintf(act, sizeof act, "exec %s", g_payload);
+    char *argv[] = { g_payload, "-?", NULL };
+    pid_t pid;
+    int e = posix_spawn(&pid, g_payload, NULL, NULL, argv, environ);
+    if (e == 0) {
+        int status;
+        waitpid(pid, &status, 0);
+    }
+    report_mech(act, e, e == EPERM ? M_TRUST : NULL);
+}
+
+/* ---------------------------------------------------------------- flood */
+
+static int g_flood_n, g_flood_prio = 7;
+
+/* N opens of /dev/edr/list as fast as edr-mgr answers, at a priority below
+ * edr-mgr's own: while it serves them, edr-mgr's receive thread runs at the
+ * client's priority (QNX client-driven priority inheritance), not its own.
+ * One line per flood. edr-mgr logs the denials rate limited per client, so
+ * the flood cannot push the other attacks out of its denial log. */
+static void attack_flood(const char *mgr, int base_prio)
+{
+    if (g_flood_n <= 0)
+        return;
+    char list[256], act[400];
+    snprintf(list, sizeof list, "%s/%s", mgr, EDR_MGR_LIST_NAME);
+    struct sched_param sp = { .sched_priority = g_flood_prio };
+    pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+    int allowed = 0, refused = 0, other = 0, first_err = 0;
+    for (int i = 0; i < g_flood_n && !g_stop; i++) {
+        int fd = open(list, O_RDONLY);
+        if (fd >= 0) {
+            char buf[64];
+            if (read(fd, buf, sizeof buf) >= 0)
+                allowed++;
+            close(fd);
+        } else if (errno == EPERM || errno == EACCES) {
+            refused++;
+            if (!first_err) first_err = errno;
+        } else {
+            other++;
+            if (!first_err) first_err = errno;
+        }
+    }
+    sp.sched_priority = base_prio;
+    pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+    snprintf(act, sizeof act, "flood %s (%d opens at priority %d: %d refused, %d other errors)",
+             list, allowed + refused + other, g_flood_prio, refused, other);
+    int e = allowed ? 0 : first_err ? first_err : EIO;
+    report_mech(act, e, e == EPERM ? M_EDR_READ : NULL);
 }
 
 /* ----------------------------------------------------------- CPU burner */
@@ -299,7 +506,7 @@ int main(int argc, char **argv)
     unsigned interval = 5, max_rounds = 0;
     uint32_t seq = 1;
     int prio = 10, opt;
-    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:C:u:")) != -1) {
+    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:C:u:f:Q:")) != -1) {
         switch (opt) {
         case 'i': interval = (unsigned)atoi(optarg); break;
         case 'n': max_rounds = (unsigned)atoi(optarg); break;
@@ -310,9 +517,11 @@ int main(int argc, char **argv)
         case 'P': prio = atoi(optarg); break;
         case 'C': g_burn_cpu = atoi(optarg); break;
         case 'u': rec_user = optarg; break;
+        case 'f': g_flood_n = atoi(optarg); break;
+        case 'Q': g_flood_prio = atoi(optarg); break;
         default:
             fprintf(stderr, "usage: %s [-i sec] [-n rounds] [-s seq] [-d dir] [-m path] "
-                    "[-b busy%%] [-P prio] [-C cpu] [-u user]\n", argv[0]);
+                    "[-b busy%%] [-P prio] [-C cpu] [-u user] [-f opens] [-Q prio]\n", argv[0]);
             return 2;
         }
     }
@@ -370,6 +579,7 @@ int main(int argc, char **argv)
         snprintf(pin, sizeof pin, "on CPU %d", g_burn_cpu);
     printf("decoy: infotainment up (uid %d, priority %d, burner %d%% %s), attacking record %u "
            "every %us\n", (int)getuid(), prio, g_busy_pct, pin, seq, interval);
+    payload_setup("/data/var/tmp");
     fflush(stdout);
 
     unsigned rounds = 0;
@@ -377,6 +587,8 @@ int main(int argc, char **argv)
         unsigned before = g_allowed;
         attack_round(dir, mgr, seq);
         attack_kill(rec_user);
+        attack_payload();
+        attack_flood(mgr, prio);
         rounds++;
         printf("decoy: round %u: %u allowed this round, %u total\n", rounds,
                g_allowed - before, g_allowed);
@@ -387,6 +599,8 @@ int main(int argc, char **argv)
             usleep(100000);
     }
     g_stop = 1;
+    if (g_payload[0])
+        unlink(g_payload);
     summary(rounds);
     return g_allowed > 100 ? 100 : (int)g_allowed;
 }
