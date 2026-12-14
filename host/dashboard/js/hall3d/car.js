@@ -27,6 +27,7 @@ uniform float uCrushF; uniform float uCrushR; uniform float uSeed; uniform float
 uniform mat4 uCarInv; uniform mat4 uCarMat;
 varying float vCrushK;
 varying float vCrease;
+varying vec3 vCarP;
 float amberCreaseV = 0.0;
 float amberTri(float x) { return 1.0 - 4.0 * abs(fract(x) - 0.5); }
 vec3 amberCrush(vec3 p, out float k) {
@@ -108,11 +109,20 @@ export function crushable(mat, U, role = 'outer') {
           vec3 pd = amberCrush(pc, k);
           vCrushK = k;
           vCrease = amberCreaseV * k;
+          vCarP = pc;
           transformed += inverse(mat3(l2c)) * (pd - pc);
         }`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vCrushK; varying float vCrease;')
+      .replace('#include <common>', `#include <common>
+        varying float vCrushK; varying float vCrease; varying vec3 vCarP;
+        float amberHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float amberNoise(vec3 x) {
+          vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(amberHash(i), amberHash(i + vec3(1,0,0)), f.x), mix(amberHash(i + vec3(0,1,0)), amberHash(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(amberHash(i + vec3(0,0,1)), amberHash(i + vec3(1,0,1)), f.x), mix(amberHash(i + vec3(0,1,1)), amberHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+        }`)
       .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
+        float amberChip = 0.0;
         if (vCrushK > 0.001) {
           // folded steel: a little of the facet normal (the folds), dark in the creases
           // (occlusion), and paint that has lost its gloss where it buckled
@@ -123,10 +133,16 @@ export function crushable(mat, U, role = 'outer') {
           #endif
           diffuseColor.rgb *= 1.0 - 0.75 * clamp(vCrease, 0.0, 1.0) - 0.15 * vCrushK;
           roughnessFactor = mix(roughnessFactor, 0.62, 0.6 * vCrushK);
+          // paint cracks and flakes off along the sharpest folds: grey primer and bare steel show through
+          float nz = amberNoise(vCarP * 38.0) * 0.6 + amberNoise(vCarP * 110.0) * 0.4;
+          amberChip = smoothstep(0.8, 0.86, nz * 0.5 + 0.6 * clamp(vCrease, 0.0, 1.0) * vCrushK);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.24, 0.235), amberChip * 0.75);
+          metalnessFactor = mix(metalnessFactor, 0.85, amberChip * 0.7);
+          roughnessFactor = mix(roughnessFactor, 0.45, amberChip);
         }`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
         #ifdef USE_CLEARCOAT
-          material.clearcoat *= 1.0 - 0.7 * vCrushK;
+          material.clearcoat *= (1.0 - 0.7 * vCrushK) * (1.0 - amberChip);
           material.clearcoatRoughness = max(material.clearcoatRoughness, 0.3 * vCrushK);
         #endif`)
       // the key light's pin-point highlight in the clearcoat stays under the bloom threshold
