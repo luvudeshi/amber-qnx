@@ -19,7 +19,8 @@ QNX version: QNX SDP 8.0 (QNX OS 8.0). Toolchain: `qcc -Vgcc_nto<arch>` from the
 | POSIX shared memory in `/dev/shmem`: `shm_open`, `mmap` | [`src/common/vehicle_bus.c`](../src/common/vehicle_bus.c): `vbus_open()` | The vehicle bus between the simulator and the recorder: lock-free sample ring plus a seqlock for the recorder status | `ls -l /dev/shmem/amber_vbus` shows `rw-rw----` `vsim vbus` |
 | RAM-backed `/dev/shmem` as a per-boot marker | [`src/edr-recorder/main.c`](../src/edr-recorder/main.c): `ignition_cycle()` | A restarted recorder knows it is still the same ignition cycle; a power cycle clears the marker | `slay -9 edr-recorder`; SLM restarts it and the console shows `(restarted in the same boot)` |
 
-<!-- TODO(integrate): if the CPU pinning work changes how the recorder or decoy are pinned (for example a runmask set in code with ThreadCtl), add that row here. Only list what the code really uses. -->
+| `ThreadCtl(_NTO_TCTL_RUNMASK)` | [`src/decoy-infotainment/main.c`](../src/decoy-infotainment/main.c): `burner()` | The decoy's CPU burner pins itself to CPU 0 (`-C`, default 0), the recorder's core, even when started by hand without SLM | `pidin -p decoy-infotainment rmasks` shows `Runmask: 0x00000001` on the burner thread |
+| `signal` ability under secpol | [`image/policy/amber.pol`](../image/policy/amber.pol): no type is granted `signal`; [`src/decoy-infotainment/main.c`](../src/decoy-infotainment/main.c): `attack_kill()` | The decoy's `kill(edr-recorder, SIGKILL)` is refused with `EPERM` because `infot_t` lacks the ability | `slog2info -b decoy` shows `kill edr-recorder ... -> EPERM (blocked)`; `slog2info` shows `failed to use ability signal:9 as non-root` |
 
 ## Resource manager
 
@@ -59,6 +60,4 @@ QNX version: QNX SDP 8.0 (QNX OS 8.0). Toolchain: `qcc -Vgcc_nto<arch>` from the
 
 ## Not used
 
-So nobody has to guess: Amber does not use HAM, adaptive partitioning, `ThreadCtl` runmasks, QNX hypervisor, Screen or io-sock beyond the simulator's plain TCP socket.
-
-<!-- TODO(integrate): re-check this list after the pinning and decoy work lands; drop "ThreadCtl runmasks" from it if that work starts using ThreadCtl(_NTO_TCTL_RUNMASK). -->
+So nobody has to guess: Amber does not use HAM, adaptive partitioning, QNX hypervisor, Screen or io-sock beyond the simulator's plain TCP socket.

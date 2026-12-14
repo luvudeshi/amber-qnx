@@ -83,7 +83,7 @@ If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns
 | `amber-vehicle-sim` | `vehicle-sim -p 5555` | 62:64 | `sim_t` | sets its own | restart |
 | `amber-recorder` | `amber-recorder-start -d /data/edr` (checks the disk, then `exec edr-recorder -d /data/edr`) | 60:60 (60,64) | `edr_t` | FIFO 63 (its own), CPU 0 | restart |
 | `amber-edr-mgr` | `edr-mgr -r 65 -M 66` (mounts `/dev/edr` as `root:edrread` 0550, erase also needs group `edrmaint`; then moves itself to `edrmgr_run_t`) | 61:61 (61,60) | `edrmgr_t` | default | restart |
-| `amber-decoy` | `decoy-infotainment` | 63:63 | `infot_t` | RR 10, CPU 0 | none |
+| `amber-decoy` | `decoy-infotainment -C 0` (its CPU burner also pins itself to CPU 0 with `ThreadCtl(_NTO_TCTL_RUNMASK)`) | 63:63 | `infot_t` | RR 10, CPU 0 | none |
 
 Dependencies:
 - `amber-edr-disk` waits for root-fs and pipe.
@@ -94,6 +94,25 @@ Dependencies:
 - The decoy waits for `edr-mgr`.
 
 The recorder runs with `umask 027`: the sealed records and `pubkey` are 0440, `ignition` 0600 and `commit.log` 0640, and the directory is 0750, so only the `edr` group (edr-mgr) can read them and only the recorder can write. The signing key `.key` is mode 0400, owner `edr`. The decoy is in none of these groups, so the direct file attacks fail with `EACCES`, and opening the vehicle bus fails the same way. Its requests through `/dev/edr` reach edr-mgr, which refuses them with `EPERM` and logs them.
+
+### Killing the recorder
+
+Each round the decoy also tries `kill(<edr-recorder pid>, SIGKILL)`. It cannot read another user's `/proc/<pid>/exefile` or `cmdline` (`EPERM`), so it finds the recorder the way an attacker on the box would: the `/proc/<pid>` entry owned by user `edr`. The attempt fails with `EPERM`, and secpol is what refuses it:
+
+- The uids differ (63 and 60), so procnto does not allow the signal on POSIX grounds and asks for the `signal` ability instead.
+- `infot_t` is restricted and `amber.pol` grants no type the `signal` ability, so the request is refused. `secpolgenerate` logs `decoy-infotainment (pid:<n> type:infot_t) failed to use ability signal:9 as non-root`, and `/dev/secpolgenerate/errors` lists `signal:0,9` under `infot_t`.
+- The control shows it is the type, not only the uid. As uid 63 in the unrestricted `console_t`, `kill -0 <recorder pid>` succeeds. As root in `infot_t` (or `edrmaint_t`) it fails with `EPERM` (`failed to use ability signal:0 as root`).
+- The limit: the policy language has no rule that names the *target's* type for signals (the `signal` ability's range is the signal number). A process with the recorder's own uid can signal it whatever its type (as uid 60 in `infot_t`, `kill -0` succeeds). So the recorder must keep its own uid, and nothing else may run as `edr`.
+
+### Same-core hog
+
+The recorder and the decoy are both pinned to CPU 0 (SLM `<SLM:runmask>0x1</SLM:runmask>`; the decoy's burner thread also sets its own runmask in code, so a decoy started by hand with `on` is pinned too). The VM has 2 CPUs (`run.sh -smp`), so the pin puts the hog on the recorder's core, not beside it. `pidin -p edr-recorder rmasks` and `pidin -p decoy-infotainment rmasks` show `Runmask: 0x00000001` for every thread. The recorder runs at FIFO 63 and the burner at RR 10, so the burner only gets time the recorder does not need. The recorder's `samples_overrun` counter (`overrun` in the telemetry JSON, shown on the dashboard) counts samples it lost because it fell behind.
+
+To repeat the test (as root over ssh, while the dashboard is connected):
+```
+on -u 63:63 -T infot_t /system/bin/decoy-infotainment -b 100 -C 0 -i 2 -n 45 > /tmp/hog.log 2>&1 &
+```
+then send a crash from the dashboard and watch `overrun`.
 
 ## Why `SECPOL=open` (with every Amber type restricted)
 
@@ -172,7 +191,7 @@ To build a secure image:
 - Boot: `amber-verify: PASS`, then vehicle-sim (`sim_t`, 62:64), edr-recorder (`edr_t`, 60:60, 63f), edr-mgr (`edrmgr_run_t`, 61:61, "key pinned") and the decoy (`infot_t`, 63:63, 10r).
 - Crashes sent through the dashboard (`POST /api/scenario`) produce a phase-1 and a phase-2 file per event, and both verify; each phase-1 commit was within our own deadline (recorder log line).
 - `/dev/edr` is `root:edrread`; `/dev/edr/list` lists every file; an `investigator_t` export is byte-identical to `event_000001_full.edr`. `/dev/edr/01` is `ENOENT` and `/dev/edr/1/` is `ENOTDIR`. Write, `rm` and `chmod` give "Read-only file system".
-- Decoy: 8 attempts per round, all blocked (4x `EACCES` by file/shm permissions, 4x `EPERM` by edr-mgr's `edr:read` check), 0 allowed.
+- Decoy: 9 attempts per round, all blocked (4x `EACCES` by file/shm permissions, 4x `EPERM` by edr-mgr's `edr:read` check, 1x `EPERM` for `kill` of edr-recorder, refused by secpol as described above), 0 allowed.
 - `/data/var/secpol` is `root` 0755 with `config` 0644; as `infot_t`/uid 63, appending to the config, creating a file there and replacing `secpol.bin` all fail with "Permission denied".
 - Erase: the table of the demo above, each with the stated result. On a copy of the store with a test edr-mgr (`-E`), erasing unlocked event 2 gave tombstones; `edr-verify` still passed with 0 failures, and a second erase gave `EALREADY`.
 - `slay -9` of vehicle-sim, edr-recorder and edr-mgr: SLM restarts them, the recorder logs "(restarted in the same boot)" and keeps ignition cycle 1, and the next event (3) is recorded with ignition cycle 1.
@@ -185,5 +204,12 @@ Evidence disk (x86_64, SECPOL=open, SLM=yes):
 - A frontal crash wrote `event_000001_pre.edr` and `event_000001_full.edr` to the evidence disk, `CRASH_START seq=1` reached the console log, and `edr-verify` reported `full intact`. The records survived an image rebuild.
 - With a zero-filled disk in place of `edr-raw.img`: `chkqnx6fs` failed, the console showed the `amber-edr-disk: ERROR` lines, `/data/edr` did not exist and the recorder did not start. With no `edr-raw.img`, `run.sh` refused to boot.
 - One manual plug-pull (`host/qemu/plug-pull.sh` killed QEMU during a frontal crash): at the next boot `chkqnx6fs` passed, the disk mounted, and `edr-verify` reported `full intact` with 0 failures. One run proves little; the campaign is the real test.
+
+secpol picture and same-core hog (x86_64, SECPOL=open, SLM=yes, 2 CPUs):
+- `pidin ... rmasks`: edr-recorder and both decoy threads have runmask and inherit mask `0x00000001`. A second decoy started by hand with `on` (no CPU option) had runmask `0x3` on its main thread and `0x1` on its burner thread, so the in-code pin works on its own.
+- `slog2info -b decoy`: `kill edr-recorder pid <n> SIGKILL -> EPERM (blocked)` every round, with the matching `failed to use ability signal:9 as non-root` line from `secpolgenerate`.
+- Hog: with the SLM decoy (50% burner) and a second decoy at 100% burner, both RR 10 on CPU 0, for 45 rounds, a frontal crash was recorded (both phases, phase 1 on time, 0 late, 0 failed) and `edr-verify` reported `full intact` with 0 failures. `overrun` was 0 before, during and after the hog, while `seen` kept rising. The hand-started decoy logged 405 attempts, all blocked (45 of them `kill`).
+- Control: a root busy loop at FIFO 70 pinned to CPU 0 (`on -p 70f -C 0`), above the recorder, for a few seconds raised `overrun` from 0 to 358. So the counter does count, and the 0 above is the recorder keeping up, not a dead counter.
+- The evidence disk stayed mounted with `Option: sync=mandatory,icheck=enable` through all of it.
 
 Note: vehicle-sim serves one telemetry client at a time, so while the dashboard (`host/server.mjs`) is connected to port 5555, send scenarios through the dashboard rather than a second TCP client.

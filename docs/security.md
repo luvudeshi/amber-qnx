@@ -71,13 +71,13 @@ The image is built with `--secpol=open`, and the secpolgenerate config marks eve
 
 ### 4. Real-time isolation
 
-The recorder runs at `SCHED_FIFO` 63 with all memory locked (`mlockall`). The decoy runs at `SCHED_RR` 10, and both are pinned to CPU 0 (SLM `<SLM:runmask>0x1</SLM:runmask>`). On QNX a ready higher-priority thread always preempts a lower one, so the decoy's CPU burner can only use time the recorder does not need. If the recorder ever fell behind, `samples_overrun` would go up, and the dashboard shows it.
+The recorder runs at `SCHED_FIFO` 63 with all memory locked (`mlockall`). The decoy runs at `SCHED_RR` 10, and both are pinned to CPU 0 (SLM `<SLM:runmask>0x1</SLM:runmask>`; the decoy's burner thread also sets its own runmask with `ThreadCtl(_NTO_TCTL_RUNMASK)`, so a decoy started by hand is pinned too). The VM has 2 CPUs, so the pin puts the burner on the recorder's core instead of the spare one. On QNX a ready higher-priority thread always preempts a lower one, so the decoy's CPU burner can only use time the recorder does not need. If the recorder ever fell behind, `samples_overrun` would go up, and the dashboard shows it.
 
-<!-- TODO(integrate): add the verified result of the same-core hog test (samples_overrun stayed at 0 over N events, counts only) and any CPU pinning changes from the decoy/pinning work. No timings. -->
+Verified on the x86_64 VM: `pidin rmasks` shows runmask `0x1` on the recorder and on every decoy thread. With the boot-time decoy (50% burner) and a second decoy burning 100%, both on CPU 0, a frontal crash was recorded (both phases, phase 1 on time) and verified, and `samples_overrun` stayed at 0 before, during and after. As a control, a root busy loop at FIFO 70 on CPU 0, above the recorder, run for a few seconds, raised it from 0 to 358, so the counter does count.
 
 ## The decoy's attempts and why each one fails
 
-One round is 8 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and goes to slogger2 (`slog2info -b decoy`).
+One round is 9 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and goes to slogger2 (`slog2info -b decoy`).
 
 | # | Attempt | Result | What stops it |
 |---|---|---|---|
@@ -89,10 +89,11 @@ One round is 8 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and 
 | 6 | `devctl ERASE /dev/edr/1` | `EPERM` | secpol: refused at `open` (`edr:read`). Even with an open fd it would need `edr:erase`, the maintenance group and an unlocked event. |
 | 7 | `read /dev/edr/1` | `EPERM` | secpol: `edr:read` on `open` (and `edr:export` to read the bytes) |
 | 8 | `read /dev/edr/list` | `EPERM` | secpol: `edr:read` on `open` |
+| 9 | `kill edr-recorder pid <n> SIGKILL` | `EPERM` | secpol: the uids differ, so procnto asks for the `signal` ability, and the policy grants it to no Amber type (`secpolgenerate` logs `failed to use ability signal:9 as non-root`) |
 
-So 4 attempts are stopped by POSIX permissions and 4 by the secpol `edr` class. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
+So 4 attempts are stopped by POSIX permissions, 4 by the secpol `edr` class and 1 by a secpol ability. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
 
-<!-- TODO(integrate): add the decoy's kill attempt on edr-recorder (another agent is adding it): the exact action line, the errno, and the true mechanism (POSIX signal permission check by uid, or a secpol rule), and update the counts above (attempts per round, how many by file permissions and how many by secpol). -->
+About the kill. The decoy cannot read another user's `/proc/<pid>/exefile`, so it finds the recorder by the owner (`edr`) of its `/proc/<pid>` entry. The log line is `kill edr-recorder pid <n> SIGKILL -> EPERM (blocked)`. The check that refuses it is secpol's, not the uid alone: as uid 63 in the unrestricted `console_t`, `kill -0` on the recorder succeeds, and as root in `infot_t` it fails with `EPERM`. The policy language cannot name the target's type for signals, though, so a process with the recorder's own uid could signal it whatever its type. That is why the recorder runs as its own user and nothing else does.
 
 The decoy refuses to run as root, because as root the attacks on `/data/edr` would really succeed. That is a limitation the design states openly (root is trusted).
 
