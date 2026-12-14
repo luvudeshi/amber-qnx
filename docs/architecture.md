@@ -21,6 +21,10 @@ CPU masks, as set in `slm.amber` and checked with `pidin rmasks` on the target: 
 
 ## Data flow
 
+![Amber architecture: six programs on one QNX 8.0 kernel, the shared-memory vehicle bus, the raw evidence disk, the /dev/edr gate, CPU 0 shared by the recorder and the decoy, and the decoy's refused attacks](img/architecture.png)
+
+The picture ([source](img/architecture.svg)) and the chart below show the same processes and links; each link in the picture carries the QNX call or protocol it uses.
+
 ```mermaid
 flowchart LR
   subgraph T["QNX 8.0 target (QEMU x86_64)"]
@@ -86,9 +90,11 @@ The recorder state machine is `ARMED → COMMITTING (phase 1) → CAPTURING → 
 - **Capturing.** Delta-V keeps accumulating until it covers 0 to 250 ms after time zero (26 points).
 - **Phase 2.** The recorder commits `event_N_full.edr`: the same pre-crash data plus the whole 250 ms pulse. Its `prev_hash` is the hash of the phase-1 file, so both files sit on the same chain.
 
+The phase-1 commit, `fsync` included, runs inside the recorder's 10 ms loop on purpose: the record is durable before the loop does anything else. Meanwhile the simulator keeps publishing into the 256-sample bus ring, and on the next ticks the recorder drains everything new (up to 64 samples a tick), so no sample is lost unless it falls more than the ring behind (`samples_overrun`).
+
 If power fails before phase 2, the phase-1 file alone is a valid, verifiable record. The recorder counts phase-1 commits as on time or late against the deadline (`commits_on_time`, `commits_late`) and failed commits as `commits_failed`. Those counters go to the bus, the dashboard and `commit.log`.
 
-Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`. A locked record can never be erased.
+Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`, and edr-mgr refuses to erase a locked event. <!-- WS1: reword once format v3 lands --> Two gaps are being fixed in the record format: the lock is decided on the delta-V seen so far, so an event whose power died before phase 2 (phase-1 file only, decided near the 8 km/h trigger) is stored unlocked; and the verifier does not yet re-check the flags of an erase tombstone, so a writer of the store could turn a locked record into a tombstone that passes. See [security.md](security.md#erase-by-tombstone).
 
 ### 6. Store
 
