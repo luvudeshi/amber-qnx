@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amber — crash recorder on QNX</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>AMBER <small>event data recorder · QNX 8.0</small></div>
+  <div class="status">
+    <span id="link" class="pill off">target offline</span>
+    <span id="plat" class="pill">—</span>
+    <span id="rstate" class="pill big">—</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel car">
+    <h2>Vehicle</h2>
+    <div class="speed"><span id="speed">0</span><small>km/h</small></div>
+    <div class="grid2">
+      <div><label>Longitudinal</label><b id="ax">0.00 g</b></div>
+      <div><label>Lateral</label><b id="ay">0.00 g</b></div>
+      <div><label>Throttle</label><b id="thr">0 %</b></div>
+      <div><label>Steering</label><b id="steer">0°</b></div>
+    </div>
+    <div class="lamps">
+      <span id="l-brake" class="lamp">BRAKE</span>
+      <span id="l-abs" class="lamp">ABS</span>
+      <span id="l-belt" class="lamp">BELT</span>
+    </div>
+    <h2>Scenario <small id="scn">—</small></h2>
+    <div class="scenarios">
+      <button data-s="highway">Highway cruise</button>
+      <button data-s="hard-brake">Emergency brake</button>
+      <button data-s="pothole">Pothole</button>
+      <button data-s="rear-end" class="crash">Rear-end crash</button>
+      <button data-s="frontal" class="crash">Frontal crash</button>
+      <button data-s="idle">Park</button>
+    </div>
+    <p class="hint">Braking and potholes must <em>not</em> trigger a record. Crashes must.</p>
+  </section>
+
+  <section class="panel live">
+    <h2>Live signals <small>last 10 s · 20 Hz</small></h2>
+    <canvas id="c-speed" height="150"></canvas>
+    <canvas id="c-accel" height="150"></canvas>
+  </section>
+
+  <section class="panel rec">
+    <h2>Recorder</h2>
+    <ol class="states">
+      <li data-st="1">ARMED<small>5 s pre-crash buffer</small></li>
+      <li data-st="2">CAPTURING<small>ΔV to 250 ms</small></li>
+      <li data-st="3">COMMITTING<small>Power-Safe fs</small></li>
+    </ol>
+    <div class="grid2 counters">
+      <div><label>Events</label><b id="events">0</b></div>
+      <div><label>Last record</label><b id="lastseq">—</b></div>
+      <div><label>Commits within 150 ms deadline</label><b id="ontime">0</b></div>
+      <div><label>Late / failed</label><b id="late">0 / 0</b></div>
+      <div><label>Samples recorded</label><b id="seen">0</b></div>
+      <div><label>Recorder heartbeat</label><b id="hb">—</b></div>
+    </div>
+  </section>
+
+  <section class="panel records">
+    <h2>Stored records <small id="rmeta"></small> <button id="refresh">Verify now</button></h2>
+    <div class="rwrap">
+      <table id="rtable"><thead><tr><th>#</th><th>Integrity</th><th>Max ΔV</th><th>Flags</th></tr></thead><tbody></tbody></table>
+      <div class="detail">
+        <div id="rinfo" class="rinfo">Select a record.</div>
+        <canvas id="c-pre" height="170"></canvas>
+        <canvas id="c-dv" height="170"></canvas>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
