@@ -186,6 +186,8 @@ python3 host/plug-pull/test_score.py      # plug-pull scoring
 
 ### 8. Host-only development mode
 
+No QNX licence? Run `host/doctor.sh` first: it checks GitHub access, your clone and the toolchain, and says which work you can do on this machine.
+
 `host/dev.sh` builds the host programs (`make HOST=1`) and runs the simulator on port 5555, the recorder on `build/host/edr` and the dashboard on 8563. On QNX the platform layer uses timer pulses and `SCHED_FIFO`; on the host it falls back to `nanosleep`, so the same recorder code runs. To use other ports (for example while the VM owns 5555):
 
 ```bash
