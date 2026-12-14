@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amber: EDR report</title>
+<meta name="color-scheme" content="light">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="report.css">
+<link rel="icon" href="target.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="bar no-print">
+  <a href="./" class="back">Back to the dashboard</a>
+  <p id="state" class="state" role="status" aria-live="polite">Reading the record</p>
+  <button type="button" id="print" disabled>Print or save as PDF</button>
+</div>
+<main id="report" class="report" aria-live="polite"></main>
+<footer class="foot">Amber, crash event data recorder on QNX. Report made from the recorder’s own verification output (edr-verify -j).</footer>
+<script type="module" src="js/report-page.js"></script>
+</body>
+</html>
