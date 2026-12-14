@@ -252,7 +252,7 @@ export class Hall3D extends Hall {
       // the crash: everything in record time from the impact pose
       const sq = s || this.after;
       const P = sq.P;
-      const ms = s ? (s.ms || 0) : 250;
+      const ms = Math.min(s ? (s.ms || 0) : 250, P?.end ?? 250);
       carPsi = sq.psi;
       let travel = 0, f = 0;
       if (P && P.v) {
@@ -596,6 +596,12 @@ export class Hall3D extends Hall {
       return;
     }
     if (W < 520) return;                      // phones: the numbers below the picture say it
+    // labels keep clear of the instrument cards drawn over the picture
+    const cr = this.c.getBoundingClientRect();
+    this.blocked = [...this.el.querySelectorAll('.phys, .hall-readout, .slowmo, .hall-top > *, .hall-note')]
+      .filter((e) => e.offsetParent && getComputedStyle(e).visibility !== 'hidden')
+      .map((e) => { const r = e.getBoundingClientRect(); return { x0: r.left - cr.left, y0: r.top - cr.top, x1: r.right - cr.left, y1: r.bottom - cr.top }; })
+      .filter((r) => r.x1 > r.x0 && r.y1 > r.y0);
     const car = this.car.root;
     const d = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
     const n = new THREE.Vector3(d.z, 0, -d.x);
@@ -634,8 +640,8 @@ export class Hall3D extends Hall {
       }
     } else if (crashFrame) {
       const sq = s || this.after;
-      const ms = s ? (s.ms || 0) : 250;
       const Pp = sq.P;
+      const ms = Math.min(s ? (s.ms || 0) : 250, Pp?.end ?? 250);
       if (!Pp || !Pp.v) { this.cgMark(g, P(cg)); return; }
       if (s) {
         // during the replay only: the record's velocity and deceleration at the cursor
@@ -711,6 +717,13 @@ export class Hall3D extends Hall {
     const hi = W - (align === 'left' ? w + 12 : align === 'right' ? 12 : w / 2 + 12);
     x = clamp(x, lo, Math.max(lo, hi)); y = clamp(y, 24, H - 8);
     const x0 = align === 'left' ? x - 5 : align === 'right' ? x - w - 5 : x - w / 2 - 5;
+    // under a card: lift it above the card, or drop it if there is no room
+    for (const r of this.blocked || []) {
+      if (x0 < r.x1 && x0 + w + 10 > r.x0 && y - 15 < r.y1 && y + 6 > r.y0) {
+        if (r.y0 - 10 < 24) { g.restore(); return; }
+        y = r.y0 - 10;
+      }
+    }
     g.fillStyle = 'rgba(236,237,233,.9)';
     g.fillRect(x0, y - 15, w + 10, 21);
     g.fillStyle = color === INK ? INK : color;

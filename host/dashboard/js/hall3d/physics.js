@@ -39,7 +39,7 @@ export function crashPhysics(rec, mass = MASS_KG) {
   const n = dv.length;
   const z = zeroIndex(rec);
   const v0 = z >= 0 ? rec.pre.speed_kmh[z] : null;        // speed at time zero, record
-  const out = { n, v0, dv };
+  const out = { n, v0, dv, end: Math.max(0, n - 1) * 10 };  // a phase-1 record stops early: nothing past its last sample
   if (v0 == null || n < 2) return out;
   const v = dv.map((d) => v0 + d);                          // km/h, ground frame
   const a = dv.map((d, i) => (i ? kms(d - dv[i - 1]) / DT : 0)); // m/s², 10 ms averages
@@ -70,7 +70,7 @@ export function crashPhysics(rec, mass = MASS_KG) {
   // acceleration (100 Hz) up to time zero, then the pulse
   let trigger = null;
   const pa = rec.pre.accel_long_g || [];
-  const inc = pa.slice(0, z + 1).map((ax) => ax * G * DT * 3.6).concat(dv.slice(1).map((d, i) => d - dv[i]));
+  const inc = Array.from({ length: z + 1 }, (_, i) => (pa[i] ?? 0) * G * DT * 3.6).concat(dv.slice(1).map((d, i) => d - dv[i]));
   for (let k = z + 1; k < inc.length; k++) {
     let sum = 0;
     for (let j = Math.max(0, k - TRIGGER_N + 1); j <= k; j++) sum += inc[j];

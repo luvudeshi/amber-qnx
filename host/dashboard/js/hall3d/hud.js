@@ -141,6 +141,7 @@ export class Hud {
   updateCrash(P, ms) {
     const $ = (id) => this.el.querySelector('#' + id);
     if (!P || !P.v) return;
+    ms = Math.min(ms, P.end);
     const k = Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)));
     let pk = 0; for (let i = 1; i <= k; i++) pk = Math.max(pk, Math.abs(P.g[i]));
     const gi = ms > 0 ? Math.abs(P.g[Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)))]) : 0;
