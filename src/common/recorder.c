@@ -11,8 +11,6 @@ int recorder_open(recorder_t *r, const char *dir, uint32_t ignition_cycle)
 {
     memset(r, 0, sizeof(*r));
     snprintf(r->dir, sizeof r->dir, "%s", dir);
-    ringbuf_init(&r->rb);
-    ringbuf_init(&r->slow);
     crash_detect_init(&r->cd);
     r->ignition_cycle = ignition_cycle;
     r->next_seq = 1;
@@ -39,14 +37,62 @@ int recorder_open(recorder_t *r, const char *dir, uint32_t ignition_cycle)
     return 0;
 }
 
+/* Copy samples from the history, oldest first: the newest one is `skip`
+ * samples before the newest in the ring, the others `stride` apart. */
+static uint32_t hist_copy(const recorder_t *r, uint32_t skip, uint32_t stride,
+                          edr_sample_t *out, uint32_t max)
+{
+    if (r->hist_count <= skip)
+        return 0;
+    uint32_t n = (r->hist_count - 1 - skip) / stride + 1;
+    if (n > max)
+        n = max;
+    for (uint32_t j = 0; j < n; j++) {
+        uint32_t ago = skip + stride * j;   /* 0 = newest */
+        uint32_t i = (r->hist_head + RECORDER_HIST - 1 - ago) % RECORDER_HIST;
+        out[n - 1 - j] = r->hist[i];
+    }
+    return n;
+}
+
+/* Part 563 end of event: the first point after the onset where the delta-V
+ * over 20 ms is 0.8 km/h or less (the onset is dv[0] -> dv[2]). */
+static void find_end_of_event(recorder_t *r, uint32_t from)
+{
+    for (uint32_t k = from < 3 ? 3 : from; !r->eoe_i && k < r->dv_n; k++)
+        if (crash_detect_event_ended(r->dv[k] - r->dv[k - 2]))
+            r->eoe_i = k;
+}
+
+/* Points needed before phase 2: the 26 stored ones, and the maximum delta-V
+ * window, 0 to 300 ms or end of event + 30 ms, whichever is shorter. */
+static uint32_t dv_window_end(const recorder_t *r)
+{
+    uint32_t end = RECORDER_DV_MAX - 1;
+    if (r->eoe_i && r->eoe_i + EDR_EOE_TAIL_MS / AMBER_SAMPLE_MS < end)
+        end = r->eoe_i + EDR_EOE_TAIL_MS / AMBER_SAMPLE_MS;
+    return end;
+}
+
+static void store_dv(recorder_t *r)
+{
+    edr_record_t *e = &r->rec;
+    uint32_t n = r->dv_n < EDR_DV_POINTS ? r->dv_n : EDR_DV_POINTS;
+    memcpy(e->dv_kmh, r->dv, n * sizeof(float));
+    e->n_dv = n;
+}
+
 static void finalize(recorder_t *r)
 {
     edr_record_t *e = &r->rec;
+    uint32_t end = dv_window_end(r);
+    if (end > r->dv_n - 1)
+        end = r->dv_n - 1;
     float best = 0.0f;
     uint32_t best_i = 0;
-    for (uint32_t i = 0; i < e->n_dv; i++) {
-        if (fabsf(e->dv_kmh[i]) > fabsf(best)) {
-            best = e->dv_kmh[i];
+    for (uint32_t i = 0; i <= end; i++) {
+        if (fabsf(r->dv[i]) > fabsf(best)) {
+            best = r->dv[i];
             best_i = i;
         }
     }
@@ -58,9 +104,10 @@ static void finalize(recorder_t *r)
 
 static void note_sample(recorder_t *r, const edr_sample_t *s)
 {
-    ringbuf_push(&r->rb, s);
-    if (r->slow_div++ % EDR_PRE10_STRIDE == 0)
-        ringbuf_push(&r->slow, s);
+    r->hist[r->hist_head] = *s;
+    r->hist_head = (r->hist_head + 1) % RECORDER_HIST;
+    if (r->hist_count < RECORDER_HIST)
+        r->hist_count++;
 }
 
 int recorder_feed(recorder_t *r, const edr_sample_t *s)
@@ -85,20 +132,23 @@ int recorder_feed(recorder_t *r, const edr_sample_t *s)
         edr_record_init(e, r->next_seq, r->last_hash);
         e->ignition_cycle = r->ignition_cycle;
         e->flags |= EDR_FLAG_PRE;
-        e->n_pre = ringbuf_last(&r->rb, e->pre, EDR_PRE_SAMPLES);
-        e->n_pre10 = ringbuf_last(&r->slow, e->pre10, EDR_PRE10_SAMPLES);
 
-        float inc[EDR_TRIGGER_SAMPLES];
+        /* Time zero is `back` samples before this one: both pre-crash windows
+         * end exactly at time zero, and the samples after it are delta-V. */
+        float inc[CD_TZ_MAX_BACK];
         uint32_t t0;
-        uint32_t n = crash_detect_window(&r->cd, inc, &t0);
-        float cum = 0.0f;
-        for (uint32_t i = 0; i < n && i < EDR_DV_POINTS; i++) {
-            cum += inc[i];
-            e->dv_kmh[i] = cum;
-        }
+        uint32_t back = crash_detect_window(&r->cd, inc, &t0);
+        e->n_pre = hist_copy(r, back, 1, e->pre, EDR_PRE_SAMPLES);
+        e->n_pre10 = hist_copy(r, back, EDR_PRE10_STRIDE, e->pre10, EDR_PRE10_SAMPLES);
         e->time_zero_ms = t0;
-        r->dv_n = n;
-        e->n_dv = n;
+
+        r->dv[0] = 0.0f;
+        for (uint32_t i = 0; i < back; i++)
+            r->dv[i + 1] = r->dv[i] + inc[i];
+        r->dv_n = back + 1;
+        r->eoe_i = 0;
+        find_end_of_event(r, 3);
+        store_dv(r);
         finalize(r);
         r->st.events++;
         r->commit_phase = EDR_PHASE_PRE;
@@ -107,11 +157,14 @@ int recorder_feed(recorder_t *r, const edr_sample_t *s)
     }
     case REC_STATE_CAPTURING: {
         note_sample(r, s);
-        edr_record_t *e = &r->rec;
-        e->dv_kmh[r->dv_n] = e->dv_kmh[r->dv_n - 1] + edr_dv_increment_kmh(s->accel_long_g);
-        r->dv_n++;
-        e->n_dv = r->dv_n;
-        if (r->dv_n == EDR_DV_POINTS) {
+        uint32_t k = r->dv_n++;
+        r->dv[k] = r->dv[k - 1] + edr_dv_increment_kmh(s->accel_long_g);
+        find_end_of_event(r, k);
+        store_dv(r);
+        uint32_t need = dv_window_end(r) + 1;
+        if (need < EDR_DV_POINTS)
+            need = EDR_DV_POINTS;
+        if (r->dv_n >= need) {
             finalize(r);
             r->commit_phase = EDR_PHASE_FULL;
             r->st.state = REC_STATE_COMMITTING;

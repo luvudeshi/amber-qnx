@@ -1,7 +1,9 @@
 /*
  * Amber - simulated vehicle with scripted, repeatable driving scenarios.
  * Longitudinal physics plus crash pulses modelled as half-sine decelerations
- * (the standard shape used for crash-test pulses).
+ * (the standard shape used for crash-test pulses). After an impact pulse the
+ * car rebounds slightly (a small half-sine the other way, about 3% of the
+ * impact delta-V), coasts, and from 0.5 s after the pulse slows at 0.5 g.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,7 +17,8 @@ typedef enum {
     SCN_IDLE       = 0,  /* parked                                        */
     SCN_HIGHWAY    = 1,  /* 100 km/h cruise, gentle curves, no event       */
     SCN_HARD_BRAKE = 2,  /* emergency stop, no impact: must NOT trigger    */
-    SCN_REAR_END   = 3,  /* city, late braking, 21 km/h dV, belt unbuckled */
+    SCN_REAR_END   = 3,  /* city, late braking, 17 km/h dV, belt unbuckled,
+                            airbag warning lamp on (an airbag fault)       */
     SCN_FRONTAL    = 4,  /* highway, evasive steer + brake, 38 km/h dV     */
     SCN_POTHOLE    = 5,  /* sharp but short jolt: must NOT trigger         */
     SCN_COUNT
@@ -33,12 +36,17 @@ typedef struct {
     uint32_t pulse_start_ms;
     float    pulse_peak_g;
     float    pulse_ms;
+    uint32_t crash_end_ms;  /* when the impact pulse ended            */
+    uint8_t  airbag_lamp;   /* frontal airbag warning lamp, per scenario */
     uint32_t rng;
 } vehicle_t;
 
 const char *scenario_name(int id);
 void vehicle_init(vehicle_t *v, uint32_t seed);
 void vehicle_set_scenario(vehicle_t *v, scenario_id_t id);
+/* Override the airbag warning lamp for the current scenario (each scenario
+ * sets its own; rear-end has it on). Call after vehicle_set_scenario(). */
+void vehicle_set_airbag_lamp(vehicle_t *v, int on);
 /* Advance 10 ms and produce the sample for the new time. */
 void vehicle_step(vehicle_t *v, edr_sample_t *out);
 

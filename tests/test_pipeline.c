@@ -50,11 +50,19 @@ int main(void)
     CHECK(pre.flags & EDR_FLAG_PRE);
     CHECK(pre.n_pre == EDR_PRE_SAMPLES);
     CHECK(pre.n_pre10 == EDR_PRE10_SAMPLES);
-    CHECK(pre.n_dv == EDR_TRIGGER_SAMPLES);
+    /* Phase 1 holds the delta-V points from time zero up to the trigger. */
+    CHECK_MSG(pre.n_dv >= 2 && pre.n_dv <= CD_TZ_MAX_BACK + 1, "phase 1 n_dv %u", pre.n_dv);
+    CHECK(pre.dv_kmh[0] == 0.0f);
     /* The 5 s window sits inside one scenario, so it is 100 Hz with no holes.
      * The 20 s window spans scenario restarts, which reset sim time. */
     CHECK(pre.pre[EDR_PRE_SAMPLES - 1].t_ms - pre.pre[0].t_ms
           == (EDR_PRE_SAMPLES - 1) * AMBER_SAMPLE_MS);
+    /* Both pre-crash windows end exactly at time zero, which is at the onset
+     * of the impact pulse (sample 7500 ms is the pulse's first sample), not at
+     * the start of a 150 ms window that reaches back into the braking. */
+    CHECK_MSG(pre.time_zero_ms >= 7480 && pre.time_zero_ms <= 7500, "time zero %u", pre.time_zero_ms);
+    CHECK(pre.pre[pre.n_pre - 1].t_ms == pre.time_zero_ms);
+    CHECK(pre.pre10[pre.n_pre10 - 1].t_ms == pre.time_zero_ms);
 
     /* frontal phase 2: full pulse, locked airbag event, chained to phase 1 */
     edr_store_path(dir, 1, EDR_PHASE_FULL, path, sizeof path);
@@ -65,7 +73,18 @@ int main(void)
     CHECK(r.n_pre == EDR_PRE_SAMPLES);
     CHECK(r.n_pre10 == EDR_PRE10_SAMPLES);
     CHECK(r.n_dv == EDR_DV_POINTS);
-    CHECK_MSG(r.max_dv_kmh < -36.0f && r.max_dv_kmh > -48.0f, "frontal max dV %.1f", r.max_dv_kmh);
+    /* The simulated impact is 38 km/h over 110 ms: the maximum is that, at the
+     * end of the pulse, not pre-impact braking added on at the 250 ms end. */
+    CHECK_MSG(fabsf(r.max_dv_kmh + 38.0f) <= 3.8f, "frontal max dV %.2f", r.max_dv_kmh);
+    CHECK_MSG(r.max_dv_time_ms >= 100 && r.max_dv_time_ms <= 130, "frontal max dV at %u ms",
+              r.max_dv_time_ms);
+    CHECK(r.time_zero_ms == pre.time_zero_ms);
+    CHECK(r.dv_kmh[0] == 0.0f);
+    for (uint32_t k = 0; k < r.n_dv && r.time_zero_ms + k * AMBER_SAMPLE_MS <= 7500; k++)
+        CHECK_MSG(fabsf(r.dv_kmh[k]) < 0.5f, "dV %.2f km/h at %u ms, before the pulse",
+                  r.dv_kmh[k], k * AMBER_SAMPLE_MS);
+    CHECK(r.pre10[r.n_pre10 - 1].t_ms == r.time_zero_ms);
+    CHECK(r.pre[r.n_pre - 1 - 100].airbag_lamp == 0);       /* lamp off at -1.0 s */
     CHECK(r.flags & EDR_FLAG_LOCKED);
     CHECK(r.pre[EDR_PRE_SAMPLES - 1].brake_on == 1);       /* braking at impact */
     CHECK(r.pre[EDR_PRE_SAMPLES - 1].steering_deg > 10.0f); /* evasive steer    */
@@ -83,7 +102,11 @@ int main(void)
     CHECK(memcmp(r2.prev_hash, rear_pre.hash, 32) == 0);
     CHECK(!(r2.flags & EDR_FLAG_LOCKED));
     CHECK(r2.pre[0].belt_driver == 0);
-    CHECK_MSG(fabsf(r2.max_dv_kmh) > 17.0f && fabsf(r2.max_dv_kmh) < 25.0f, "rear-end max dV %.1f", r2.max_dv_kmh);
+    CHECK(r2.pre[r2.n_pre - 1 - 100].t_ms == r2.time_zero_ms - 1000);
+    CHECK(r2.pre[r2.n_pre - 1 - 100].airbag_lamp == 1);     /* lamp on at -1.0 s */
+    CHECK_MSG(fabsf(r2.max_dv_kmh + 17.0f) <= 1.7f, "rear-end max dV %.2f", r2.max_dv_kmh);
+    CHECK_MSG(r2.max_dv_time_ms >= 80 && r2.max_dv_time_ms <= 110, "rear-end max dV at %u ms",
+              r2.max_dv_time_ms);
 
     /* reopening continues the chain at seq 3, from the newest full record */
     static recorder_t rec2;
@@ -130,6 +153,10 @@ int main(void)
     CHECK(cut_pre.n_pre10 == EDR_PRE10_SAMPLES);
     for (uint32_t i = 1; i < cut_pre.n_pre10; i++)
         CHECK(cut_pre.pre10[i].t_ms == cut_pre.pre10[i - 1].t_ms + (1000u / EDR_PRE10_HZ));
+    /* the 10 Hz window is -19.9 s to time zero exactly */
+    CHECK(cut_pre.pre10[EDR_PRE10_SAMPLES - 1].t_ms == cut_pre.time_zero_ms);
+    CHECK(cut_pre.pre10[0].t_ms == cut_pre.time_zero_ms - 19900);
+    CHECK(cut_pre.pre[EDR_PRE_SAMPLES - 1].t_ms == cut_pre.time_zero_ms);
     CHECK(recorder_open(&rec_resume, dir, 4) == 0);
     CHECK(rec_resume.next_seq == cut_pre.seq + 1);
     CHECK(memcmp(rec_resume.last_hash, cut_pre.hash, 32) == 0);

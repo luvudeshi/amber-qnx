@@ -1,8 +1,11 @@
-/* Part 563 trigger: fires at >= 8 km/h within 150 ms, not below.
+/* Part 563 trigger: fires at >= 8 km/h within 150 ms, not below. Time zero is
+ * the start of the first 20 ms interval with more than 0.8 km/h of delta-V.
  * SPDX-License-Identifier: Apache-2.0 */
 #include "check.h"
 #include "crash_detect.h"
 #include "scenario.h"
+
+#include <math.h>
 
 /* constant deceleration that gives exactly `dv` km/h over 150 ms */
 static int fires_for(float dv_kmh_over_150ms)
@@ -36,8 +39,67 @@ static int scenario_fires(scenario_id_t id, uint32_t *at_ms)
     return 0;
 }
 
+/* `quiet` samples at `pre_g`, then `n` samples at `g`; returns the sample
+ * number that triggered (or -1) and leaves cd as it was at the trigger. */
+static int feed_until_trigger(crash_detect_t *cd, int quiet, float pre_g, int n, float g)
+{
+    crash_detect_init(cd);
+    for (int i = 0; i < quiet + n; i++) {
+        edr_sample_t s = { .t_ms = (uint32_t)i * 10, .accel_long_g = i < quiet ? pre_g : g };
+        if (crash_detect_feed(cd, &s))
+            return i;
+    }
+    return -1;
+}
+
+static void time_zero_checks(void)
+{
+    crash_detect_t cd;
+    float inc[CD_TZ_MAX_BACK];
+    uint32_t t0;
+
+    /* 8.5 km/h in 150 ms after quiet driving: time zero is the last quiet
+     * sample (the start of the first 20 ms over 0.8 km/h), and the window
+     * holds exactly the 15 pulse increments. */
+    float g85 = 8.5f / (AMBER_G * 0.150f * 3.6f);
+    int at = feed_until_trigger(&cd, 50, 0.0f, 15, -g85);
+    CHECK_MSG(at == 64, "8.5 km/h fired at sample %d", at);
+    uint32_t back = crash_detect_window(&cd, inc, &t0);
+    CHECK_MSG(back == 15 && t0 == 490, "back %u t0 %u", back, t0);
+    float sum = 0.0f;
+    for (uint32_t i = 0; i < back; i++)
+        sum += inc[i];
+    CHECK(fabsf(sum + 8.5f) < 0.01f);
+
+    /* 0.9 g braking is about 0.64 km/h per 20 ms: no time zero during it, so a
+     * pulse after 2 s of braking gets its time zero at the pulse onset: the
+     * first pulse sample (2000 ms) completes the first 20 ms interval over
+     * 0.8 km/h, and that interval starts at 1980 ms. The braking already in
+     * the 150 ms window makes this one trigger on that same sample. */
+    at = feed_until_trigger(&cd, 200, -0.9f, 15, -15.0f);
+    CHECK_MSG(at == 200, "fired at %d", at);
+    back = crash_detect_window(&cd, inc, &t0);
+    CHECK_MSG(t0 == 1980 && back == 2, "time zero %u back %u after 0.9 g braking", t0, back);
+
+    /* 1.3 g braking is over 0.8 km/h per 20 ms, so the event "starts" with
+     * the braking; time zero is then held inside the trigger window. */
+    at = feed_until_trigger(&cd, 200, -1.3f, 15, -15.0f);
+    CHECK(at >= 200);
+    back = crash_detect_window(&cd, inc, &t0);
+    CHECK_MSG(back <= CD_TZ_MAX_BACK && t0 == (uint32_t)(at - (int)back) * 10,
+              "back %u t0 %u at %d", back, t0, at);
+
+    /* end of event */
+    CHECK(crash_detect_event_ended(0.8f));
+    CHECK(crash_detect_event_ended(-0.5f));
+    CHECK(!crash_detect_event_ended(0.81f));
+    CHECK(!crash_detect_event_ended(-1.0f));
+}
+
 int main(void)
 {
+    time_zero_checks();
+
     CHECK(!fires_for(7.5f));
     CHECK(fires_for(8.5f));
     CHECK(fires_for(30.0f));

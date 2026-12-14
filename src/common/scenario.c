@@ -13,16 +13,23 @@ typedef struct {
     float    impact_dv_kmh; /* delta-V of the impact pulse           */
     float    impact_len_ms; /* pulse duration                        */
     float    impact_peak_g; /* if > 0, use this peak instead of dv   */
+    uint8_t  lamp;          /* airbag warning lamp on                */
 } scn_def_t;
 
 static const scn_def_t DEFS[SCN_COUNT] = {
-    [SCN_IDLE]       = { 0.0f,   1, 0,    0,     0,   0 },
-    [SCN_HIGHWAY]    = { 100.0f, 1, 0,    0,     0,   0 },
-    [SCN_HARD_BRAKE] = { 80.0f,  1, 0,    0,     0,   0 },
-    [SCN_REAR_END]   = { 50.0f,  0, 6700, 17.0f, 90,  0 },
-    [SCN_FRONTAL]    = { 90.0f,  1, 7500, 38.0f, 110, 0 },
-    [SCN_POTHOLE]    = { 60.0f,  1, 6000, 0.0f,  30,  4.0f },
+    [SCN_IDLE]       = { 0.0f,   1, 0,    0,     0,   0,    0 },
+    [SCN_HIGHWAY]    = { 100.0f, 1, 0,    0,     0,   0,    0 },
+    [SCN_HARD_BRAKE] = { 80.0f,  1, 0,    0,     0,   0,    0 },
+    [SCN_REAR_END]   = { 50.0f,  0, 6700, 17.0f, 90,  0,    1 },
+    [SCN_FRONTAL]    = { 90.0f,  1, 7500, 38.0f, 110, 0,    0 },
+    [SCN_POTHOLE]    = { 60.0f,  1, 6000, 0.0f,  30,  4.0f, 0 },
 };
+
+/* After the impact: a small rebound (about 3% of the impact delta-V, kept
+ * under 0.8 km/h per 20 ms so it is not a new event), a coast, then 0.5 g. */
+#define REBOUND_MS        60.0f
+#define REBOUND_FRACTION  0.03f
+#define POST_CRASH_COAST_MS 500u
 
 static const char *NAMES[SCN_COUNT] = {
     "idle", "highway", "hard-brake", "rear-end", "frontal", "pothole",
@@ -71,6 +78,32 @@ void vehicle_set_scenario(vehicle_t *v, scenario_id_t id)
     v->crashed = 0;
     v->pulse_active = 0;
     v->pulse_start_ms = 0;   /* 0 = no impact/jolt pulse yet in this scenario */
+    v->crash_end_ms = 0;
+    v->airbag_lamp = DEFS[id].lamp;
+}
+
+void vehicle_set_airbag_lamp(vehicle_t *v, int on)
+{
+    v->airbag_lamp = on ? 1 : 0;
+}
+
+/* half-sine peak (g) that gives dv_kmh over len_ms */
+static float half_sine_peak_g(float dv_kmh, float len_ms)
+{
+    float T = len_ms / 1000.0f;
+    return dv_kmh / (3.6f * AMBER_G * 2.0f * T / PI_F);
+}
+
+/* longitudinal acceleration after the impact pulse has ended */
+static float post_crash_g(const vehicle_t *v, const scn_def_t *d)
+{
+    float tc = (float)(v->t_ms - v->crash_end_ms);
+    if (tc < REBOUND_MS)
+        return half_sine_peak_g(REBOUND_FRACTION * d->impact_dv_kmh, REBOUND_MS) *
+               sinf(PI_F * tc / REBOUND_MS);
+    if (v->t_ms - v->crash_end_ms < POST_CRASH_COAST_MS)
+        return 0.0f;
+    return v->speed_kmh > 0.0f ? -0.5f : 0.0f;
 }
 
 static float clampf(float x, float lo, float hi)
@@ -121,16 +154,15 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
             v->pulse_peak_g = d->impact_peak_g;
         } else {
             /* half-sine: dv = A * g * (2T/pi) * 3.6  ->  A = dv / (...) */
-            float T = d->impact_len_ms / 1000.0f;
-            v->pulse_peak_g = d->impact_dv_kmh / (3.6f * AMBER_G * 2.0f * T / PI_F);
+            v->pulse_peak_g = half_sine_peak_g(d->impact_dv_kmh, d->impact_len_ms);
         }
     }
 
     float throttle = 0.0f;
     float a_g;
     if (v->crashed) {
-        brake = 1;
-        a_g = v->speed_kmh > 0.0f ? -0.5f : 0.0f;
+        a_g = post_crash_g(v, d);
+        brake = a_g < 0.0f;
         steer = 0.0f;
     } else if (brake) {
         a_g = v->speed_kmh > 0.0f ? -brake_g : 0.0f;
@@ -149,8 +181,14 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
             throttle = 0.0f;
         } else {
             v->pulse_active = 0;
-            if (d->impact_dv_kmh > 0)
-                v->crashed = 1;      /* pothole jolt is not a crash */
+            if (d->impact_dv_kmh > 0) {   /* pothole jolt is not a crash */
+                v->crashed = 1;
+                /* the pulse ended at pulse_start + pulse_ms, between samples */
+                v->crash_end_ms = v->pulse_start_ms + (uint32_t)v->pulse_ms;
+                a_g = post_crash_g(v, d);
+                brake = a_g < 0.0f;
+                steer = 0.0f;
+            }
         }
     }
 
@@ -173,5 +211,5 @@ void vehicle_step(vehicle_t *v, edr_sample_t *out)
     out->brake_on = (uint8_t)brake;
     out->belt_driver = d->belt;
     out->abs_active = (uint8_t)(brake && brake_g >= 0.8f && v->speed_kmh > 15.0f);
-    out->airbag_lamp = 0;
+    out->airbag_lamp = v->airbag_lamp;
 }
