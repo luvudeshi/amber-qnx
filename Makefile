@@ -196,8 +196,11 @@ analyze:
 demo:
 	host/dev.sh --open --fresh --dir build/host/demo
 
+# Only compiler output. build/ also holds the VM directories (build/vm,
+# build/vm-hardened: images, evidence disks, signing keys) and campaign
+# results (build/plug-pull), which a clean must never delete.
 clean:
-	rm -rf build
+	rm -rf build/host build/host-san build/x86_64 build/aarch64le
 
 .PHONY: all test check analyze demo clean fuzz-smoke fuzz-corpus fuzz-libfuzzer
 .SECONDARY:
