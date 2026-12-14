@@ -4,7 +4,8 @@
  * A 100 Hz loop (QNX timer pulse, SCHED_FIFO) steps the vehicle model and
  * publishes each sample on the shared-memory vehicle bus, where edr-recorder
  * consumes it. A low-priority telemetry thread serves a TCP stream of JSON
- * lines (20 Hz) for the host dashboard and accepts scenario commands:
+ * lines (20 Hz) to up to four clients at once (dashboards, scripts) and
+ * accepts scenario commands from any of them:
  *   "scenario <name|id>\n"   e.g. "scenario frontal"
  *
  * Usage: vehicle-sim [-p port] [-P priority] [-s scenario]
@@ -13,6 +14,7 @@
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
@@ -22,6 +24,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "platform.h"
@@ -59,12 +62,55 @@ static int fmt_telemetry(char *buf, size_t n)
         "\"thr\":%.1f,\"steer\":%.1f,\"brake\":%u,\"belt\":%u,\"abs\":%u,"
         "\"scn\":\"%s\",\"crashed\":%d,"
         "\"rec\":{\"state\":%u,\"events\":%u,\"on_time\":%u,\"late\":%u,\"failed\":%u,"
-        "\"last_seq\":%u,\"last_commit_us\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u}}\n",
+        "\"last_seq\":%u,\"seen\":%u,\"overrun\":%u,\"hb\":%u}}\n",
         plat_name(), s.t_ms, s.speed_kmh, s.accel_long_g, s.accel_lat_g,
         s.throttle_pct, s.steering_deg, s.brake_on, s.belt_driver, s.abs_active,
         scenario_name(cur_scenario), cur_crashed,
         r.state, r.events, r.commits_on_time, r.commits_late, r.commits_failed,
-        r.last_seq, r.last_commit_us, r.samples_seen, r.samples_overrun, r.heartbeat);
+        r.last_seq, r.samples_seen, r.samples_overrun, r.heartbeat);
+}
+
+/* Up to TEL_CLIENTS dashboards (or scripts) at once, each with its own
+ * command buffer; a client that cannot keep up is dropped. */
+#define TEL_CLIENTS 4
+typedef struct {
+    int    fd;
+    size_t in_len;
+    char   in[256];
+} tel_client_t;
+
+static void tel_drop(tel_client_t *c)
+{
+    close(c->fd);
+    c->fd = -1;
+    c->in_len = 0;
+}
+
+/* read whatever a client sent; returns -1 when it hung up */
+static int tel_read(tel_client_t *c)
+{
+    ssize_t got = read(c->fd, c->in + c->in_len, sizeof c->in - 1 - c->in_len);
+    if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR))
+        return -1;
+    if (got < 0)
+        return 0;
+    c->in_len += (size_t)got;
+    c->in[c->in_len] = 0;
+    char *nl;
+    while ((nl = strchr(c->in, '\n'))) {
+        *nl = 0;
+        if (strncmp(c->in, "scenario", 8) == 0) {
+            int id = parse_scenario(c->in + 8);
+            if (id >= 0 && id < SCN_COUNT)
+                pending_scenario = id;
+        }
+        size_t rest = c->in_len - (size_t)(nl + 1 - c->in);
+        memmove(c->in, nl + 1, rest + 1);
+        c->in_len = rest;
+    }
+    if (c->in_len >= sizeof c->in - 1)
+        c->in_len = 0;
+    return 0;
 }
 
 static void *telemetry_thread(void *arg)
@@ -78,56 +124,81 @@ static void *telemetry_thread(void *arg)
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)port);
     a.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 2) != 0) {
+    if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, TEL_CLIENTS) != 0) {
         perror("vehicle-sim: telemetry bind/listen");
         return NULL;
     }
-    fprintf(stderr, "vehicle-sim: telemetry on tcp/%d\n", port);
+    fprintf(stderr, "vehicle-sim: telemetry on tcp/%d (up to %d clients)\n", port, TEL_CLIENTS);
 
+    tel_client_t cl[TEL_CLIENTS];
+    for (int i = 0; i < TEL_CLIENTS; i++)
+        cl[i].fd = -1, cl[i].in_len = 0;
+
+    struct timeval next;
+    gettimeofday(&next, NULL);
     for (;;) {
-        int c = accept(ls, NULL, NULL);
-        if (c < 0) {
-            if (errno == EINTR)
-                continue;
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(ls, &rf);
+        int maxfd = ls;
+        for (int i = 0; i < TEL_CLIENTS; i++) {
+            if (cl[i].fd >= 0) {
+                FD_SET(cl[i].fd, &rf);
+                if (cl[i].fd > maxfd)
+                    maxfd = cl[i].fd;
+            }
+        }
+        /* wait until the next 20 Hz send, or for input */
+        struct timeval now, tv;
+        gettimeofday(&now, NULL);
+        long wait_us = (next.tv_sec - now.tv_sec) * 1000000L + (next.tv_usec - now.tv_usec);
+        if (wait_us < 0)
+            wait_us = 0;
+        tv.tv_sec = wait_us / 1000000L;
+        tv.tv_usec = wait_us % 1000000L;
+        int k = select(maxfd + 1, &rf, NULL, NULL, &tv);
+        if (k < 0 && errno != EINTR) {
             sleep(1);
             continue;
         }
-        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        char in[256];
-        size_t in_len = 0;
-        for (;;) {
-            fd_set rf;
-            FD_ZERO(&rf);
-            FD_SET(c, &rf);
-            struct timeval tv = { 0, 50000 };       /* 20 Hz */
-            int k = select(c + 1, &rf, NULL, NULL, &tv);
-            if (k > 0) {
-                ssize_t got = read(c, in + in_len, sizeof in - 1 - in_len);
-                if (got <= 0)
-                    break;
-                in_len += (size_t)got;
-                in[in_len] = 0;
-                char *nl;
-                while ((nl = strchr(in, '\n'))) {
-                    *nl = 0;
-                    if (strncmp(in, "scenario", 8) == 0) {
-                        int id = parse_scenario(in + 8);
-                        if (id >= 0 && id < SCN_COUNT)
-                            pending_scenario = id;
-                    }
-                    size_t rest = in_len - (size_t)(nl + 1 - in);
-                    memmove(in, nl + 1, rest + 1);
-                    in_len = rest;
+        if (k > 0 && FD_ISSET(ls, &rf)) {
+            int c = accept(ls, NULL, NULL);
+            if (c >= 0) {
+                int slot = -1;
+                for (int i = 0; i < TEL_CLIENTS && slot < 0; i++)
+                    if (cl[i].fd < 0)
+                        slot = i;
+                if (slot < 0) {
+                    close(c);                   /* full: refuse */
+                } else {
+                    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                    fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
+                    cl[slot].fd = c;
+                    cl[slot].in_len = 0;
                 }
-                if (in_len >= sizeof in - 1)
-                    in_len = 0;
             }
-            char out[768];
-            int L = fmt_telemetry(out, sizeof out);
-            if (send(c, out, (size_t)L, 0) != L)
-                break;
         }
-        close(c);
+        for (int i = 0; k > 0 && i < TEL_CLIENTS; i++)
+            if (cl[i].fd >= 0 && FD_ISSET(cl[i].fd, &rf) && tel_read(&cl[i]) < 0)
+                tel_drop(&cl[i]);
+
+        gettimeofday(&now, NULL);
+        if (now.tv_sec < next.tv_sec ||
+            (now.tv_sec == next.tv_sec && now.tv_usec < next.tv_usec))
+            continue;
+        next.tv_usec += 50000;                  /* 20 Hz */
+        if (next.tv_usec >= 1000000) {
+            next.tv_sec++;
+            next.tv_usec -= 1000000;
+        }
+        if (now.tv_sec > next.tv_sec + 1)       /* fell far behind: resync */
+            next = now;
+
+        char out[768];
+        int L = fmt_telemetry(out, sizeof out);
+        for (int i = 0; i < TEL_CLIENTS; i++)
+            if (cl[i].fd >= 0 && send(cl[i].fd, out, (size_t)L, 0) != L)
+                tel_drop(&cl[i]);
     }
     return NULL;
 }
