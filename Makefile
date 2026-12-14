@@ -36,6 +36,9 @@ ifeq ($(HOST),1)
   LDLIBS  := -lm -lpthread
   ifeq ($(UNAME_S),Linux)
     LDLIBS += -lrt
+    # glibc marks write()/read() warn_unused_result, and gcc ignores a (void)
+    # cast; the tests ignore them on purpose (torn files)
+    TEST_CFLAGS := -Wno-unused-result
   endif
   PROGS   := vehicle-sim edr-recorder edr-verify mkrecords
 else
@@ -112,7 +115,7 @@ TESTS := test_ringbuf test_crash_detect test_record test_store test_pipeline tes
 
 $(OUT)/obj/tests/%.o: tests/%.c tests/check.h $(wildcard src/common/*.h)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Itests -c $< -o $@
+	$(CC) $(CFLAGS) $(TEST_CFLAGS) -Itests -c $< -o $@
 
 $(OUT)/tests/%: $(OUT)/obj/tests/%.o $(COMMON_OBJ)
 	@mkdir -p $(dir $@)
@@ -142,7 +145,7 @@ FUZZ_N ?= 100000
 FUZZ_CORPUS := $(OUT)/fuzz-corpus
 
 $(OUT)/fuzz_verify: tests/fuzz_verify.c tests/json_check.h $(COMMON_OBJ)
-	$(CC) $(CFLAGS) -Itests -DFUZZ_STANDALONE tests/fuzz_verify.c $(COMMON_OBJ) -o $@ $(LDLIBS)
+	$(CC) $(CFLAGS) $(TEST_CFLAGS) -Itests -DFUZZ_STANDALONE tests/fuzz_verify.c $(COMMON_OBJ) -o $@ $(LDLIBS)
 
 fuzz-corpus: $(OUT)/mkrecords
 	$(host-only)
