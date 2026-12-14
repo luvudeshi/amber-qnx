@@ -14,7 +14,7 @@ export const CAR = {
   cg: new THREE.Vector3(0, 0.48, 0.25),          // estimated centre of gravity, car frame
 };
 const FRONT_ZONE = 1.0, REAR_ZONE = 0.85;        // m of car that can crush, front and rear
-const WHEEL = { y: 0.384, z: 1.49, r: 0.384 };   // front wheel centre and radius, car frame
+const WHEEL = { y: 0.384, z: 1.49, zr: -1.31, r: 0.384 };   // front and rear wheel centres and radius, car frame
 
 /* Crush in car space, an illustration of folded sheet metal: the struck end shortens
  * (more toward the face), the face flattens against the obstacle, the panels fold in
@@ -23,7 +23,7 @@ const WHEEL = { y: 0.384, z: 1.49, r: 0.384 };   // front wheel centre and radiu
  * little), and the hood's rear edge lifts off its gap. Inner parts (engine bay,
  * interior) only shorten, so they never poke through the skin. uCrushF / uCrushR are metres. */
 const DEFORM_GLSL = `
-uniform float uCrushF; uniform float uCrushR; uniform float uSeed; uniform float uWheelShift;
+uniform float uCrushF; uniform float uCrushR; uniform float uSeed; uniform float uWheelShift; uniform float uWheelShiftR;
 uniform mat4 uCarInv; uniform mat4 uCarMat;
 varying float vCrushK;
 float amberTri(float x) { return 1.0 - 4.0 * abs(fract(x) - 0.5); }
@@ -68,11 +68,17 @@ vec3 amberCrush(vec3 p, out float k) {
     float u = clamp((zr - p.z) / L, 0.0, 1.0);
     float c = uCrushR;
     float z0 = p.z;
-    p.z = max(p.z + c * u * u * (1.5 - 0.5 * u), ${CAR.rear.toFixed(3)} + c);
+    float shift = c * u * u * (1.5 - 0.5 * u);
+#ifndef AMBER_INNER
+    float dw = length(vec2(p.y - ${WHEEL.y.toFixed(3)}, p.z - (${WHEEL.zr.toFixed(3)})));
+    float arch = (1.0 - smoothstep(${(WHEEL.r + 0.05).toFixed(3)}, ${(WHEEL.r + 0.28).toFixed(3)}, dw)) * smoothstep(0.42, 0.66, abs(p.x));
+    shift = mix(shift, uWheelShiftR, arch);
+#endif
+    p.z = max(p.z + shift, ${CAR.rear.toFixed(3)} + c);
 #ifndef AMBER_INNER
     float wave = amberTri((zr - z0) / 0.15 + 0.3 * sin(p.x * 2.7 + uSeed)) * 0.65 + 0.35;
     vec3 nrm = normalize(vec3(p.x, (p.y - 0.5) * 1.6, 0.0) + vec3(0.0, 0.0001, 0.0));
-    p += nrm * c * 0.1 * smoothstep(0.12, 0.55, u) * wave;
+    p += nrm * c * 0.1 * smoothstep(0.12, 0.55, u) * wave * (1.0 - arch);
     p.y += c * 0.16 * sin(u * 3.14159) * smoothstep(0.55, 0.85, p.y);
     p.x *= 1.0 + 0.04 * c * u;
 #else
@@ -123,7 +129,7 @@ export class CarRig {
     this.root.add(car);
     this.car = car;
     this.U = {
-      uCrushF: { value: 0 }, uCrushR: { value: 0 }, uSeed: { value: Math.random() * 6 }, uWheelShift: { value: 0 },
+      uCrushF: { value: 0 }, uCrushR: { value: 0 }, uSeed: { value: Math.random() * 6 }, uWheelShift: { value: 0 }, uWheelShiftR: { value: 0 },
       uCarInv: { value: new THREE.Matrix4() }, uCarMat: { value: new THREE.Matrix4() },
     };
     // body pivot at the centre of gravity: pitch and roll without moving the wheels
@@ -274,6 +280,12 @@ export class CarRig {
       this.wheels[i].pivot.position.z = this.wheelZ[i] - ws;
       this.wheels[i].pivot.rotation.y += (i ? -1 : 1) * ws * 0.6;      // toe-out as the suspension gives
     }
+    // and the rear wheels forward, for a rear crush (the crush at the tyre's back, z -1.69)
+    const cR = o.crushR || 0;
+    const ur = Math.min(1, Math.max(0, (CAR.rear + REAR_ZONE - (WHEEL.zr - WHEEL.r)) / REAR_ZONE));
+    const wr = cR * ur * ur * (1.5 - 0.5 * ur);
+    this.U.uWheelShiftR.value = wr;
+    for (let i = 2; i < 4; i++) this.wheels[i].pivot.position.z = this.wheelZ[i] + wr;
     // the headlamps break at first contact
     if (this.headlight) {
       const broken = cF > 0.03;
