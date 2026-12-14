@@ -10,14 +10,12 @@ No real car brand, badge or trademark appears in any of them.
 - Licence: MIT, (c) 2010-2026 three.js authors. See `vendor/three/LICENSE`.
 - Vendored: `build/three.module.js` and `build/three.core.js` (unmodified). `addons/` is a subset of
   `examples/jsm/`, unmodified, with the same relative layout so its relative imports keep working:
-  loaders (GLTF, DRACO, HDR/RGBE, UltraHDR), OrbitControls, postprocessing (EffectComposer, RenderPass,
-  OutputPass, UnrealBloom, GTAO, SAO, SMAA, FXAA, TAA/SSAA, SSR, Bokeh, Shader, Mask) and their shaders,
-  RoomEnvironment, Reflector, GroundedSkybox, RectAreaLight libs, RoundedBox/Decal geometry,
-  Line2/LineSegments2, CSS2DRenderer, FlakesTexture, WebGL capability check, BufferGeometryUtils,
-  SkeletonUtils, SimplexNoise.
+  GLTF and DRACO loaders; postprocessing (EffectComposer, RenderPass, OutputPass, UnrealBloom, GTAO,
+  SMAA, Shader, Mask) and the shaders they import (Copy, Output, LuminosityHighPass, GTAO,
+  PoissonDenoise, SMAA); RoundedBox and Decal geometry; BufferGeometryUtils, SkeletonUtils (imported by
+  the GLTF loader) and SimplexNoise (imported by GTAO). Nothing else from `examples/jsm/` is shipped.
 - `addons/libs/draco/gltf/` (draco_decoder.wasm, draco_wasm_wrapper.js): Google Draco, Apache-2.0,
   https://github.com/google/draco (shipped with three.js, see `addons/libs/draco/README.md`).
-- `addons/libs/meshopt_decoder.module.js`: meshoptimizer, MIT, (c) Arseny Kapoulkine.
 
 ## models/car-concept.glb: the test vehicle
 
@@ -51,11 +49,10 @@ No real car brand, badge or trademark appears in any of them.
   plane, light and camera were removed. Textures are 512 px WebP and the geometry is Draco.
 - Attribution: "Traffic Cone" by hinndia, CC-BY 4.0, via the Khronos glTF Sample Assets.
 
-## hdri/empty_warehouse_01_{1k,2k}.hdr
+## Lighting
 
-- Source: Poly Haven, "Empty Warehouse 01", https://polyhaven.com/a/empty_warehouse_01
-- Author: Sergej Majboroda
-- Licence: CC0 1.0 (public domain), https://polyhaven.com/license. Unmodified.
+No HDR image ships: the reflections come from a small studio of light panels built in code
+(`js/hall3d/stage.js`, `studioEnvironment`) and pre-filtered at start-up.
 
 ## textures/concrete_floor_worn_001_{diff,nor_gl,arm}_2k.webp
 
