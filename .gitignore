@@ -7,3 +7,5 @@ node_modules/
 # never commit QNX credentials or SDK files
 .amber-qsc.*
 qnx-installers/
+# the vendored three.js build is shipped (the dashboard runs offline)
+!host/dashboard/vendor/three/build/
