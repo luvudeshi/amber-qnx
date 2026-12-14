@@ -34,9 +34,9 @@
  *   be in that group), and otherwise only root clients are allowed.
  *
  * Privilege drop after attaching: -U (setuid), then
- * secpol_transition_type(NULL, NULL, 0) (derive_type edrmgr_t run ...). Then,
- * with or without a policy, the dangerous procmgr abilities (pathspace, spawn,
- * setuid, ...) are denied and locked.
+ * secpol_transition_type(NULL, NULL, 0) (derive_type edrmgr_t run ...). Then
+ * it asks procnto to deny and lock the dangerous procmgr abilities (pathspace,
+ * spawn, setuid, ...); that only takes effect when no policy has locked them.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -787,9 +787,9 @@ static int edr_devctl(resmgr_context_t *ctp, io_devctl_t *msg, struct edr_ocb *o
 
 static void drop_abilities(int transitioned)
 {
-    /* Lock away what a read-only server never needs. With a policy the type
-     * transition already removed them; denying and locking them as well means
-     * a later policy change cannot hand them back to this process. */
+    /* Lock away what a read-only server never needs. Only effective without
+     * a policy: a secpol type's abilities are locked by the policy, and
+     * procnto ignores requests to change a locked ability (procnto -bl). */
     static const unsigned ids[] = {
         PROCMGR_AID_PATHSPACE, PROCMGR_AID_SPAWN, PROCMGR_AID_FORK,
         PROCMGR_AID_SETUID, PROCMGR_AID_SETGID, PROCMGR_AID_SPAWN_SETUID,
@@ -802,7 +802,7 @@ static void drop_abilities(int transitioned)
         if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY |
                                PROCMGR_AOP_LOCK | ids[i], PROCMGR_AID_EOL) != EOK)
             bad++;
-    LOG(SLOG2_INFO, "%s; denied+locked %u abilities (%d failed)",
+    LOG(SLOG2_INFO, "%s; asked procnto to deny and lock %u abilities (%d refused)",
         transitioned ? "secpol type transition done" : "no secpol type transition",
         (unsigned)(sizeof ids / sizeof ids[0]), bad);
 }

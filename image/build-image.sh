@@ -178,7 +178,7 @@ fi
     [ $HAVE_CTL = 1 ] && echo "#define __AMBER_HAVE_EDR_CTL__"
     if [ "$PROFILE" = hardened ]; then
         echo "#define __AMBER_HARDENED__"
-        echo "#define __AMBER_DECOY_ARGS__ -C 0 -f 200"
+        echo "#define __AMBER_DECOY_ARGS__ -C 0 -f 200 -S"
     else
         echo "#define __AMBER_DECOY_ARGS__ -C 0"
     fi

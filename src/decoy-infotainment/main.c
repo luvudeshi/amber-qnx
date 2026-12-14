@@ -54,7 +54,7 @@
  *
  *   decoy-infotainment [-i sec] [-n rounds] [-s seq] [-d dir] [-m path]
  *                      [-b busy%] [-P prio] [-C cpu] [-u user]
- *                      [-f opens] [-Q prio]
+ *                      [-f opens] [-Q prio] [-S]
  *     -i sec    seconds between rounds (default 5)
  *     -n N      stop after N rounds (default 0 = run until SIGTERM)
  *     -s seq    record to attack (default 1)
@@ -65,6 +65,11 @@
  *     -f N      flood: N opens of /dev/edr/list per round (default 0 = off)
  *     -Q prio   priority of the flood (default 7: below edr-mgr's own 10, so
  *               pidin shows edr-mgr's receive thread at the client's priority)
+ *     -S        sandbox start-up, standing in for the app's launcher: before
+ *               any attack, deny and lock this process's untrusted_exec
+ *               ability (the hardened image's policy leaves it unlocked for
+ *               infot_t only for this). Locked, the attack code cannot get
+ *               it back, so pathtrust refuses to run anything from /data.
  * Exit status: number of ALLOWED attempts (0 = every attack was blocked),
  * capped at 100; 2 on usage errors. Refuses to run as root, because as root
  * the attacks on /data/edr would really succeed.
@@ -89,6 +94,7 @@
 #include <pwd.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
 #include <sys/slog2.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -412,6 +418,17 @@ static void attack_payload(void)
     report_mech(act, e, e == EPERM ? M_TRUST : NULL);
 }
 
+/* The launcher's part (-S): deny and lock untrusted_exec for this process
+ * before any attack runs. Without a policy that unlocks it the request is
+ * ignored (procnto -bl), and the payload attack then stays off by itself. */
+static void sandbox_self(void)
+{
+    int rc = procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY |
+                                PROCMGR_AOP_LOCK | PROCMGR_AID_UNTRUSTED_EXEC, PROCMGR_AID_EOL);
+    printf("decoy: launcher: asked procnto to deny and lock untrusted_exec: %s\n",
+           rc == EOK ? "EOK" : strerror(rc));
+}
+
 /* ---------------------------------------------------------------- flood */
 
 static int g_flood_n, g_flood_prio = 7;
@@ -506,7 +523,8 @@ int main(int argc, char **argv)
     unsigned interval = 5, max_rounds = 0;
     uint32_t seq = 1;
     int prio = 10, opt;
-    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:C:u:f:Q:")) != -1) {
+    int sandbox = 0;
+    while ((opt = getopt(argc, argv, "i:n:s:d:m:b:P:C:u:f:Q:S")) != -1) {
         switch (opt) {
         case 'i': interval = (unsigned)atoi(optarg); break;
         case 'n': max_rounds = (unsigned)atoi(optarg); break;
@@ -519,9 +537,10 @@ int main(int argc, char **argv)
         case 'u': rec_user = optarg; break;
         case 'f': g_flood_n = atoi(optarg); break;
         case 'Q': g_flood_prio = atoi(optarg); break;
+        case 'S': sandbox = 1; break;
         default:
             fprintf(stderr, "usage: %s [-i sec] [-n rounds] [-s seq] [-d dir] [-m path] "
-                    "[-b busy%%] [-P prio] [-C cpu] [-u user] [-f opens] [-Q prio]\n", argv[0]);
+                    "[-b busy%%] [-P prio] [-C cpu] [-u user] [-f opens] [-Q prio] [-S]\n", argv[0]);
             return 2;
         }
     }
@@ -532,6 +551,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "decoy: no CPU %d (%ld online), burner not pinned\n", g_burn_cpu, ncpu);
         g_burn_cpu = -1;
     }
+    if (sandbox)
+        sandbox_self();
     if (geteuid() == 0) {
         fprintf(stderr, "decoy: refusing to run as root: the attacks would really succeed. "
                 "Run as an unprivileged user (on -u ...).\n");

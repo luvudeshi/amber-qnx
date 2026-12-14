@@ -99,6 +99,15 @@ allow_attach edrmgr_t /dev/edr;
 allow edrmgr_t self:ability { nonroot pathspace public_channel settypeid:edrmgr_run_t };
 allow edrmgr_run_t self:ability { nonroot public_channel };
 
+# The decoy may not run programs from an untrusted filesystem (pathtrust,
+# hardened image). secpolcompile gives every type untrusted_exec (procnto
+# allows it to non-root by default) and locks it, and this language cannot
+# deny it per type. This rule only unlocks it for infot_t, so that the app's
+# start-up can deny and lock it before any app code runs (decoy-infotainment
+# -S, standing in for its launcher: SLM itself is refused when it tries to set
+# a child's abilities). Once locked, the app cannot take it back.
+allow infot_t self:ability { unlock untrusted_exec };
+
 # ---------------------------------------------------------------------------
 # Signals. No Amber type is granted the "signal" ability, so a restricted
 # type can signal only processes of its own uid (POSIX rule). When the uids

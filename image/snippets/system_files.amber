@@ -151,9 +151,10 @@ if [ $? -ne 0 ]; then
     exit 0
 fi
 pin=
-if [ -f __AMBER_PINNED_KEY_PATH__ ]; then
-    pin="-k __AMBER_PINNED_KEY_PATH__"
-    echo amber-verify: checking __AMBER_EDR_DIR__ against the key in __AMBER_PINNED_KEY_PATH__
+key=__AMBER_PINNED_KEY_PATH__
+if [ -f $key ]; then
+    pin="-k $key"
+    echo amber-verify: checking __AMBER_EDR_DIR__ against the key in $key
 else
     echo amber-verify: checking __AMBER_EDR_DIR__
 fi

@@ -23,9 +23,10 @@
  *
  * Privilege drop (QNX): once memory is locked, the key is loaded and the
  * ticker runs, the recorder moves itself to its derived secpol type
- * (derive_type edr_t run edr_run_t: no mem_lock, nothing but nonroot), and
- * denies and locks the procmgr abilities it never needs again, so neither a
- * policy change nor a later bug can hand them back.
+ * (derive_type edr_t run edr_run_t: no mem_lock, nothing but nonroot). It
+ * also asks procnto to deny and lock the abilities it never needs again;
+ * that request only matters on an image without a policy, because a secpol
+ * type's abilities are already locked by the policy.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -179,12 +180,16 @@ static void drop_privileges(void)
                                PROCMGR_AOP_LOCK | ids[i], PROCMGR_AID_EOL) != EOK)
             bad++;
     const char *to = secpol_get_type_name(NULL, secpol_type_id());
+    /* Under a policy the type's abilities are already locked, and procnto
+     * ignores requests to change a locked ability (procnto -bl, the default),
+     * so the requests above matter only without one. pidin ... abilities
+     * shows the result. */
     if (transitioned)
-        fprintf(stderr, "edr-recorder: privileges dropped: type %s -> %s, %u abilities "
-                "denied and locked (%u failed)\n", from_name, to ? to : "-", n - bad, bad);
+        fprintf(stderr, "edr-recorder: privileges dropped: type %s -> %s; asked procnto to "
+                "deny and lock %u abilities (%u refused)\n", from_name, to ? to : "-", n, bad);
     else
-        fprintf(stderr, "edr-recorder: no secpol type transition (%s): %u abilities denied "
-                "and locked (%u failed)\n", strerror(terr), n - bad, bad);
+        fprintf(stderr, "edr-recorder: no secpol type transition (%s); asked procnto to deny "
+                "and lock %u abilities (%u refused)\n", strerror(terr), n, bad);
 }
 #endif
 
