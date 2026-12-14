@@ -190,7 +190,7 @@ analyze:
 	  -std=gnu11 -Isrc/common src/common/*.c src/edr-verify/main.c
 
 demo:
-	host/dev.sh --open
+	host/dev.sh --open --fresh --dir build/host/demo
 
 clean:
 	rm -rf build
