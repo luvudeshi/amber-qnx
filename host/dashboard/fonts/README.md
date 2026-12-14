@@ -9,7 +9,8 @@ here, so nothing 404s while the files are missing. Until they are here the
 page falls back to Avenir Next / Avenir Next Condensed (macOS), then Segoe UI
 and Arial Narrow.
 
-Fetch them once from the Google Fonts repository, then commit them:
+The six files and `OFL.txt` are committed here. They came from the Google Fonts
+repository; to fetch them again:
 
 ```bash
 cd host/dashboard/fonts

@@ -386,3 +386,11 @@ $('recheck').addEventListener('click', () => loadRecords());
 connect();
 loadRecords();
 drawLive();
+
+// Canvases are painted only on change, so repaint them once the web fonts arrive
+// (the first paint may have used the fallback face for the speed and chart labels).
+if (document.fonts) {
+  const repaint = () => { hall.dirty = true; window.dispatchEvent(new Event('resize')); };
+  document.fonts.ready.then(repaint);
+  document.fonts.addEventListener('loadingdone', repaint);
+}
