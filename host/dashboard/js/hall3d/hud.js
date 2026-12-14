@@ -334,7 +334,10 @@ export class Hud {
     g.font = `600 12px ${FONT_NUM}`; g.fillStyle = INK2; g.textBaseline = 'middle'; g.textAlign = 'right';
     g.fillText('0', L - 6, Y(0)); g.fillText(minus(String(lo)), L - 6, Y(lo));
     g.textAlign = 'center'; g.textBaseline = 'alphabetic';
-    for (const t of [0, 50, 100, 150, 200, 250]) g.fillText(t === 250 ? '250 ms' : String(t), Math.min(X(t), R - 16), H - 3);
+    // the time ticks: '250 ms' ends at the right edge; a tick label that would touch it is left out (narrow cards)
+    const endW = g.measureText('250 ms').width, endX0 = Math.min(w - 1, R + 6) - endW;
+    for (const t of [0, 50, 100, 150, 200]) { const tw = g.measureText(String(t)).width; if (X(t) + tw / 2 + 6 < endX0) g.fillText(String(t), X(t), H - 3); }
+    g.textAlign = 'right'; g.fillText('250 ms', Math.min(w - 1, R + 6), H - 3); g.textAlign = 'center';
     g.strokeStyle = RULE; g.lineWidth = 1;
     g.beginPath(); g.moveTo(L, Y(0)); g.lineTo(R, Y(0)); g.moveTo(L, T); g.lineTo(L, B); g.stroke();
     // labels are placed in order and never overlap: each claims a box, the next one moves off it
