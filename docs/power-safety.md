@@ -126,19 +126,21 @@ host/qemu/campaign.sh -n 50 --provision
 
 ## Results
 
-All three campaigns ran on the raw `sync=mandatory` disk with a frontal crash. The first two started from a freshly formatted disk; the third continued the chain already on it.
+All four campaigns ran on the open image, on the raw `sync=mandatory` disk, with a frontal crash: 110 cuts, 0 corrupt, 0 absent, 33 pre-only, 77 full, and all 94 logged phase-1 verdicts on time. The first, second and fourth started from a freshly formatted disk; the third continued the chain already on it.
 
 | Campaign | Recorder | Runs | Corrupt | Absent | Pre-only | Full | Phase-1 on time | Late | None | Harness errors |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [plug-pull-20](evidence/plug-pull-20/) | `commit.log` not synced | 20 | 0 | 0 | 5 | 15 | 15 | 0 | 5 | 0 |
 | [plug-pull-50](evidence/plug-pull-50/) | `commit.log` not synced | 50 | 0 | 0 | 14 | 36 | 39 | 0 | 11 | 0 |
 | [plug-pull-20-synced-log](evidence/plug-pull-20-synced-log/) | `commit.log` synced (9485292) | 20 | 0 | 0 | 3 | 17 | 20 | 0 | 0 | 0 |
+| [plug-pull-20-v3](evidence/plug-pull-20-v3/) | Record format 3, Part 563 time zero, boot check with `-K` (07568e8) | 20 | 0 | 0 | 11 | 9 | 20 | 0 | 0 | 5 |
 
-- After every one of the 90 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
+- After every one of the 110 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
 - Each record was either whole or not there at all. No run ended with a torn or rejected file.
-- **Phase-1 none** in the first two campaigns does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, and the recorder then appended to it without an `fsync`, so a cut could take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`). The recorder now syncs the line, and in the third campaign every run's phase-1 verdict reached the disk.
+- **Phase-1 none** in the first two campaigns does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, and the recorder then appended to it without an `fsync`, so a cut could take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`). The recorder now syncs the line, and in the third and fourth campaigns every run's phase-1 verdict reached the disk.
+- **Harness errors** in the fourth campaign are runs where the host laptop slept and froze the VM, so `plug-pull.sh` never saw the crash start; they have no verdict, and a second session continued the chain to 20 scored cuts. Its higher share of pre-only runs comes from the Part 563 time zero: phase 2 is now sealed once the 250 ms window after time zero is in, so more of the cut window falls before it. See [its README](evidence/plug-pull-20-v3/README.md).
 - No run came out cleanly absent: in every run the phase-1 file was already on the disk when the power went. These campaigns therefore do not exercise a cut inside the phase-1 commit. That branch (a leftover `.tmp` is removed and the store classifies as absent) is covered by the host tests in `tests/test_store.c`, not on the target, and by the crash-point enumeration in `tests/test_crashpoints.c`: it stops a child process right after each storage syscall in turn (every open, write, fsync, rename, unlink and link) of the two-phase commit of a third event, of an erase, and of first-boot key creation, then checks that the store verifies as absent, pre-only or full and that the recorder can seal the next event. In the commit, 3 of the 12 crash points leave the event cleanly absent, 6 pre-only and 3 full.
-- In 3 of the 90 runs (all in the 50-run campaign) the cut landed inside the phase-2 commit: the boot check printed `removed 1 interrupted commit(s)`, deleted the half-written `.tmp`, and the event scored phase-1 intact. In the other 87 runs the cut came between the two commits or after both, and the boot check had nothing to remove.
+- In 3 of the 90 runs of the first three campaigns (all in the 50-run campaign) the cut landed inside the phase-2 commit: the boot check printed `removed 1 interrupted commit(s)`, deleted the half-written `.tmp`, and the event scored phase-1 intact. In the other 87 runs the cut came between the two commits or after both, and the boot check had nothing to remove. The fourth campaign's published files do not record this split.
 
 ## Limits
 

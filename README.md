@@ -3,24 +3,25 @@
 **The car's black box, rebuilt on QNX 8.0: it seals the pre-crash record within a 100 ms deadline, keeps it whole through a power cut mid-crash, and refuses a compromised app on the same ECU.**
 
 <!-- numbers: the published campaign counts appear here, in the scorecard caption and in "9. Plug-pull campaign"; update all three together -->
-| 110 | 0 | 9 of 9 | 94 of 94 |
+| 110 | 0 | 11 of 11 | 94 of 94 |
 |:---:|:---:|:---:|:---:|
-| power cuts in the middle of a crash | corrupt records | tamper kinds denied | logged phase-1 seals within the 100 ms deadline |
+| power cuts in the middle of a crash | corrupt records | tamper kinds denied on the hardened image | logged phase-1 seals within the 100 ms deadline |
 
 <!-- video-url: replace #demo-video with the video link at submission -->
 **[Watch the video](#demo-video)** | **[Try it without QNX](#try-it-without-qnx)** | **[QNX features used](#qnx-features-used)** | [Safety case](docs/safety-case.md) | Honest limits: [see below](#limitations)
 
 <!-- hero: docs/img/hero-crash.gif and .mp4 are made by tools/capture-hero.mjs from the dashboard on the QNX VM -->
-<p align="center"><a href="docs/img/hero-crash.mp4"><img src="docs/img/hero-crash.gif" width="880" alt="A frontal crash on the QNX 8.0 target, from the dashboard: the car brakes into a barrier, the high-speed camera replays the delta-V from the sealed record, the frame floods with amber and the sealed record drops onto the shelf of chained records"></a><br><sub>A frontal crash on the QNX target, sealed into amber and dropped onto the shelf (<a href="docs/img/hero-crash.mp4">MP4</a>).</sub></p>
+<p align="center"><a href="docs/img/hero-crash.mp4"><img src="docs/img/hero-crash.gif" width="880" alt="A frontal crash on the QNX 8.0 target, from the dashboard: the car brakes into a barrier, the high-speed camera replays the delta-V from the sealed record, the frame floods with amber and the sealed record drops onto the shelf of chained records"></a><br><sub>A frontal crash on the QNX target (open image), sealed into amber and dropped onto the shelf (<a href="docs/img/hero-crash.mp4">MP4</a>).</sub></p>
 
 Amber is an automotive **event data recorder** (EDR), built on **QNX 8.0**. When a car crashes it has a fraction of a second to save the last 20 seconds of driving before the power may go, and that record must hold up later as evidence. Amber writes it so that a power cut leaves a complete record or none, never a corrupt one. Every record is chained and signed, a compromised app on the same ECU can't touch it, and a local AI model explains the crash in plain English with every sentence tied to the recorded data. It records the core data elements of US 49 CFR Part 563 as amended in December 2024; [docs/part563-mapping.md](docs/part563-mapping.md) lists which ones are covered and which are not.
 
 Built for the QNX Global Hackathon (Automotive & Mobility).
 
+There are two images. The **open image** (`build/vm`, secpol in open mode) is the one every power-cut campaign ran on. The **hardened image** (`build/vm-hardened`) adds a QTD-signed read-only `/system`, pathtrust, secpol in secure mode and a recorder that drops its privileges; it passed its go/no-go check on the target, so the demo video runs on it. See [Hardened profile](docs/security.md#hardened-profile).
+
 ## Demo video
 
-<!-- video-url -->
-The video link is added here with the submission. The shot list is in [docs/demo-script.md](docs/demo-script.md).
+The video runs on the hardened image: a frontal crash sealed into amber, the investigation and the AI reconstruction, every tamper attempt refused, and a live power cut in the middle of a crash. The shot list is in [docs/demo-script.md](docs/demo-script.md), and the clip at the top of this page is its cold open.
 
 ## QNX features used
 
@@ -43,9 +44,13 @@ Each row is something the code or the image really does today. Run the proof com
 | SLM (System Launch and Monitor) | Start order with readiness waits (evidence disk, boot check, bus, `pubkey`, `/dev/edr`), restarts, and a user, groups and secpol type per component | `slm.amber` | `slay vehicle-sim`, then `pidin -p vehicle-sim` shows it back |
 | fs-qnx6 on a raw disk, `sync=mandatory`, `chkqnx6fs` | The records live on their own Power-Safe disk, checked before it is mounted and never formatted at boot | [`system_files.amber`](image/snippets/system_files.amber): `amber-edr-mount`; [`edr_store.c`](src/common/edr_store.c): `write_replace()`, `fsync_dir()` | `df -g /data/edr` shows `sync=mandatory,icheck=enable` |
 | `mkqnximage` snippets and the `secpolcompile` lint | The whole bootable image comes from local snippets, and the policy is compiled and checked before every build | [`build-image.sh`](image/build-image.sh), [`image/snippets/`](image/snippets/) | On the host: `image/build-image.sh` ends with its `ok ...` checklist |
-<!-- WS5: add the QTD-signed read-only /system, pathtrust and secure-mode secpol rows here once the hardened image passes its gate -->
+| QNX Trusted Disk: `mkqnximage --qtd=yes`, `mkqfs`, `fs-qtd.so` (hardened image) | `/system`, with every Amber program, the boot scripts and the pinned recorder public key, is a container signed at build time and mounted read-only. The decoy's write to the recorder program gets `EROFS`. | [`build-image.sh`](image/build-image.sh): `PROFILE=hardened`; [`system_files.amber`](image/snippets/system_files.amber): `etc/amber/pubkey` | `df -g /system` shows `[noatime, rdonly, trusted]` |
+| pathtrust: `--pathtrust=yes`, `fchecktrust()` (hardened image) | Only the IFS and `/system` are trusted. A payload the decoy copies to `/data` and tries to run gets `EPERM`. | `build-image.sh`; `decoy-infotainment/main.c`: `attack_payload()`; `amber.pol`: `untrusted_exec` | `cat /proc/config` shows `pathtrust:1` |
+| secpol secure mode with a learned platform policy (hardened image) | Every type, platform and login types included, holds only its rules. Root's login type may read and export records but not erase them. | `amber.pol` plus [`platform-learned.pol`](image/policy/platform-learned.pol) | `ls /dev/secpolgenerate` fails; `edr-ctl erase 1` as root gives "Operation not permitted" |
+| `derive_type` and `secpol_transition_type()` in the recorder (hardened image) | After `mlockall`, the key and the ticker are set up, the recorder moves to `edr_run_t`, which has no `mem_lock` and no `settypeid` | `amber.pol`: `derive_type edr_t run edr_run_t`; `edr-recorder/main.c`: `main()` | `pidin -f ab_pUVn` shows `edr_run_t 63f` for edr-recorder |
+| Client-driven priority inheritance | The decoy floods `/dev/edr/list` at priority 7. edr-mgr's thread serves each request at the client's priority, so the flood stays below everything else and never reaches the recorder's FIFO 63. | `decoy-infotainment/main.c`: `attack_flood()` | `pidin -p edr-mgr -f ab_pUVnJ` during the flood shows `edrmgr_run_t 7r` |
 
-[docs/architecture.md](docs/architecture.md) has the data flow and the failure handling; [docs/security.md](docs/security.md) has the policy and the decoy's nine attempts.
+[docs/architecture.md](docs/architecture.md) has the data flow and the failure handling; [docs/security.md](docs/security.md) has the policy, every decoy attempt and the mechanism that refuses it, and the hardened profile with its build steps.
 
 ## What you will see
 
@@ -53,7 +58,7 @@ The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the si
 
 <p align="center"><img src="docs/img/crash-sealed-shelf.jpg" width="880" alt="A frontal crash on the QNX target: the note says the record was sealed within the 100 ms deadline and is locked; its phase-1 and full files sit at the end of the shelf of sealed, chained records"></p>
 
-A frontal crash. The record is sealed at the trigger and again after the 250 ms pulse; both files verify and the full one is locked.
+A frontal crash. The record is sealed at the trigger and again once the 250 ms delta-V window is in; both files verify, and the full one is locked: its maximum delta-V is −37.7 km/h, past the 25 km/h lock threshold.
 
 <p align="center"><img src="docs/img/investigation.jpg" width="880" alt="The investigation sheet: signature and hash chain verified, phase 1 sealed within the 100 ms deadline, the facts of the record, speed and steering in the 5 seconds before time zero, the delta-V curve and the 10 Hz speed window"></p>
 
@@ -63,25 +68,25 @@ One record: its facts, the 5 s and 20 s pre-crash windows and the delta-V curve.
 
 The AI reconstruction. Every sentence cites facts; the checker removed one it could not match.
 
-<p align="center"><img src="docs/img/tamper-wall.jpg" width="880" alt="Tamper attempts: nine tiles, one per kind of attack by the infotainment decoy, each denied, with the error it got and the QNX mechanism that refused it, including the kill of edr-recorder"></p>
+<p align="center"><img src="docs/img/tamper-wall.jpg" width="880" alt="Tamper attempts on the hardened image: eleven tiles, one per kind of attack by the infotainment decoy, 153 attempts and 153 denied, each with the error it got and the QNX mechanism that refused it, including the kill of edr-recorder, a write to the recorder program and a copied payload"></p>
 
-Tamper attempts: all nine kinds are denied, including the kill of `edr-recorder`.
+Tamper attempts on the hardened image: 153 attempts of 11 kinds, all denied, including the kill of `edr-recorder`, a write to the recorder program (read-only, signed `/system`) and running a copied payload (pathtrust). On the open image the decoy runs the first nine kinds, and every attempt is denied there too.
 
 <p align="center"><img src="docs/img/power-cut-scorecard.jpg" width="880" alt="The power-cut scorecard of the newest published campaign, plug-pull-20-v3: 20 power cuts, 0 corrupt records, 9 complete and 11 phase 1 only, 20 phase-1 seals on time and 0 late"></p>
 
 <!-- numbers --> The power-cut test. 110 cuts in the middle of a crash across four published campaigns: 0 corrupt records, 77 complete, 33 phase 1 only, and every logged phase-1 seal within the 100 ms deadline. The panel shows the newest campaign (20 cuts, record format 3).
 
-All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read with `edr-verify -j` over ssh, tamper lines from the decoy's slog2 log. In them the delta-V curve is still falling when the 250 ms recording window ends, so the maximum delta-V shown is the value at 250 ms; [docs/part563-mapping.md](docs/part563-mapping.md) marks that element as partial.
+All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read with `edr-verify -j` over ssh, tamper lines from the decoy's slog2 log. The tamper wall is from the hardened image, the others from the open image. The frontal crash's delta-V curve starts at Part 563 time zero and peaks at −37.7 km/h 110 ms later, inside the 250 ms window, so the maximum delta-V is the real maximum, not the value at the end of the window; [docs/part563-mapping.md](docs/part563-mapping.md) lists every element.
 
 ## Key properties
 
-- **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late. <!-- numbers --> In the published power-cut campaigns all 94 logged phase-1 commits were on time, on the default image, which also runs the decoy's CPU burner on CPU 0. The phase-1 `fsync` runs inside the 10 ms loop on purpose; the 256-sample bus ring holds the samples that arrive meanwhile, and the recorder catches up on the next ticks.
-- **Not starved.** <!-- WS4: replace with the per-tick ticks_late / ticks_missed counts when they land --> With the decoy and a second 100 % burner on CPU 0, the bus counter `samples_overrun` stayed at 0. That counter only moves when the recorder falls more than the 256-sample ring (about 2.5 s) behind, so it rules out a long stall, not a single late tick. A root busy loop above the recorder did raise it, so it does count ([docs/security.md](docs/security.md#4-real-time-isolation)).
+- **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late. <!-- numbers --> In the published power-cut campaigns all 94 logged phase-1 commits were on time, on the open image, which also runs the decoy's CPU burner on CPU 0. The phase-1 `fsync` runs inside the 10 ms loop on purpose; the 256-sample bus ring holds the samples that arrive meanwhile, and the recorder catches up on the next ticks.
+- **Not starved.** The recorder counts every 10 ms tick as on time, late (it was ready but did not get the CPU within one period) or missed (it was still busy with its own commit). With CPU 0 fully loaded at priority 10 by the decoy's burner and a second 100 % burner, it recorded 10 of 10 crashes with phase 1 on time and no sample lost; 8 of its 17,795 ticks were late, all in two crashes where the simulator, which runs above that load, was late too, which points to pauses of the whole virtual machine. The negative control moved the recorder below the load: 0 of 10 crashes recorded and 16,003 late ticks. See [docs/evidence/rt-control](docs/evidence/rt-control/).
 - **Power-cut safe.** Write to `.tmp`, `fsync`, atomic `rename`, `fsync` the directory, on the QNX Power-Safe filesystem, on a raw evidence disk of its own mounted `sync=mandatory,icheck=enable`. After a power cut each event is cleanly absent, phase-1 intact or full intact, and the boot check proves which. See [docs/power-safety.md](docs/power-safety.md).
-- **Two phases.** If power lasts through the 250 ms crash pulse, a second file (`event_N_full.edr`) adds the whole delta-V curve on the same hash chain.
-- **Tamper-evident.** BLAKE2b hash chain over every file, EdDSA signature per file, recorder key pinned by every verifier. Editing a record's data, re-signing it with another key, or deleting any record but the newest is detected. <!-- WS1: reword once format v3 (tombstone binds the flags) lands --> One known gap is being fixed: the verifier does not yet re-check the flags of an erase tombstone, so a writer of the store could turn a locked record into a tombstone that passes. Today that writer can also read the signing key, which sits on the same disk ([Limitations](#limitations)).
+- **Two phases.** If power lasts until the 250 ms delta-V window after time zero is recorded, a second file (`event_N_full.edr`) adds the whole delta-V curve on the same hash chain.
+- **Tamper-evident.** BLAKE2b hash chain over every file, EdDSA signature per file, recorder key pinned by every verifier. Editing a record's data or its flags, re-signing it with another key, turning a locked record into an erase tombstone, or deleting any record but the newest is detected: in record format 3 the signed hash covers the header (sequence, flags, ignition cycle, previous hash) and a hash of the data, so a tombstone that zeroes the data still proves which record it was and that it was not locked. On the open image whoever can write the store can also read the signing key, which sits on the same disk; the hardened image pins the public key in its signed `/system`, so a replaced key fails ([Limitations](#limitations)).
 - **Protected.** Separate users and secpol types for every component, a custom secpol class `edr { read export erase }` enforced by the `/dev/edr` resource manager, and a decoy infotainment app that keeps trying and keeps being denied. See [docs/security.md](docs/security.md).
-- **Locked when it matters.** <!-- WS1: reword once incomplete events stay locked --> An event whose delta-V reaches 25 km/h (the simulated airbag threshold) is locked, and edr-mgr refuses to erase it; an approved erase of an unlocked event leaves a tombstone so the chain still verifies. The lock is decided on the full record: an event whose power died before phase 2 is stored unlocked today (22 of the 90 published cuts), so a technician in maintenance mode could erase it. The fix keeps incomplete events locked.
+- **Locked when it matters.** An event whose delta-V reaches 25 km/h (the simulated airbag threshold) is locked, and edr-mgr refuses to erase it. An event whose power died before phase 2 cannot be erased either: edr-mgr refuses it as an incomplete event and keeps it as evidence. An approved erase of an unlocked, complete event leaves a tombstone, so the chain still verifies.
 - **Explained, not invented.** The AI reader refuses unverified records and drops any sentence whose numbers or claims are not in its cited facts. See [docs/ai-reader.md](docs/ai-reader.md).
 
 ## Architecture
@@ -126,15 +131,15 @@ host/qemu/provision-edr-disk.sh build/vm   # one time: create and format the evi
 node host/server.mjs                    # dashboard at http://127.0.0.1:8563/
 ```
 
-After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat build/vm/output/qemu.pid)`).
+After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat build/vm/output/qemu.pid)`). The hardened image used in the demo video builds into its own `build/vm-hardened` with `PROFILE=hardened`, in two passes so its recorder key can be pinned; the steps are under [Hardened profile](docs/security.md#hardened-profile).
 
 ## Limitations
 
-- **Open-mode security policy.** The image runs secpol in open mode with every Amber type restricted; platform and login types are unrestricted, and POSIX groups on `/dev/edr` are the second gate. See [docs/security.md](docs/security.md#known-limitations).
-- **Root and physical access are out of scope.** Root can edit the policy, the store and the key, and the signing key is created on the target, not provisioned in the IFS, so anyone with uid `edr`, root or the disk can re-sign the chain. See [docs/security.md](docs/security.md#known-limitations).
-- **Two record-format fixes are in progress.** An erase tombstone does not yet bind the record's flags, and an event cut off before phase 2 is stored unlocked. Both are described under [Key properties](#key-properties).
+- **Open image: open-mode security policy.** The open image runs secpol in open mode with every Amber type restricted; platform and login types are unrestricted, and POSIX groups on `/dev/edr` are the second gate. The hardened image runs secure mode, but its platform rules are learned from the demo paths, not designed, and some default abilities (`spawn`, `fork`) cannot be taken from one type. See [docs/security.md](docs/security.md#known-limitations).
+- **Root and physical access.** On the open image root can edit the policy, the store and the key, and anyone with uid `edr`, root or the disk can re-sign the chain. On the hardened image root cannot change `/system` or the policy, or erase through `/dev/edr`, and a replaced key fails against the pinned one, but root can still read the private key on the evidence disk. The IFS itself is not verified: QEMU here has no secure boot. See [docs/security.md](docs/security.md#known-limitations).
 - **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, looks exactly like a power cut. See [docs/security.md](docs/security.md#hash-chain-signatures-and-key-pinning).
 - **No cut inside the phase-1 commit on the target.** In all 110 power cuts the phase-1 record was already on disk; the cleanly-absent case is covered by host tests only. See [docs/power-safety.md](docs/power-safety.md#results).
+- **The power-cut campaigns ran on the open image.** The hardened image uses the same recorder and evidence disk layout and came through one manual power cut with `amber-verify: PASS`, but no campaign has run on it.
 - **A power cut is QEMU's `kill -9`.** It is a clean loss of power with a drive that has no write cache, not a brown-out, a torn sector or a disk that lies about flushing. See [docs/power-safety.md](docs/power-safety.md#limits).
 - **x86_64 under QEMU only, simulated car.** No aarch64 image and no real hardware; every vehicle signal comes from the simulator. See [image/README.md](image/README.md#known-limitations) and [docs/part563-mapping.md](docs/part563-mapping.md).
 - **Not a certified product.** [docs/safety-case.md](docs/safety-case.md) is an argument sketch, with no ASIL claim.
@@ -179,7 +184,7 @@ docker/build.sh ARCH=x86_64      # runs make in the container: build/x86_64/{veh
 image/build-image.sh             # default: build/vm, SECPOL=open, SLM=yes
 ```
 
-It builds Amber, stages `image/snippets/` and `image/policy/amber.pol`, lints the policy with `secpolcompile`, runs `mkqnximage` and checks the result. Rebuilding wipes the image's own `/data` partition, but not the records: they live on a separate evidence disk. Stop the VM before you rebuild. Settings and the boot order are in [image/README.md](image/README.md).
+It builds Amber, stages `image/snippets/` and `image/policy/amber.pol`, lints the policy with `secpolcompile`, runs `mkqnximage` and checks the result. `PROFILE=hardened SECPOL=secure image/build-image.sh build/vm-hardened` builds the hardened image instead (it refuses to build into `build/vm`); see [Hardened profile](docs/security.md#hardened-profile) for the first pass that provisions its evidence disk and pins the key. Rebuilding wipes the image's own `/data` partition, but not the records: they live on a separate evidence disk. Stop the VM before you rebuild. Settings and the boot order are in [image/README.md](image/README.md).
 
 ### 3a. Create the evidence disk (once)
 
@@ -205,7 +210,7 @@ QEMU forwards `127.0.0.1:2222` to the target's ssh and `127.0.0.1:5555` to the s
 node host/server.mjs             # http://127.0.0.1:8563/
 ```
 
-By default it connects to the target's telemetry on `127.0.0.1:5555`, reads records with `edr-verify -j` over ssh and reads the decoy's attempts with `slog2info`. Environment: `AMBER_HTTP` (port, default 8563), `AMBER_TEL` (telemetry `host:port`), `AMBER_VERIFY` (command printing `edr-verify -j` JSON), `AMBER_SECURITY_CMD` (command printing decoy log lines), `AMBER_SCORECARD` (the plug-pull campaign folder to show). Start a crash from the test programme, or with `curl -X POST http://127.0.0.1:8563/api/scenario -d '{"name":"frontal"}'`. Scenarios: `idle`, `highway`, `hard-brake`, `rear-end`, `frontal`, `pothole` (the hard brake and the pothole must not trigger).
+By default it connects to the target's telemetry on `127.0.0.1:5555`, reads records with `edr-verify -j` over ssh and reads the decoy's attempts with `slog2info`. Environment: `AMBER_HTTP` (port, default 8563), `AMBER_TEL` (telemetry `host:port`), `AMBER_VERIFY` (command printing `edr-verify -j` JSON), `AMBER_SECURITY_CMD` (command printing decoy log lines), `AMBER_SCORECARD` (the plug-pull campaign folder to show). Start a crash from the test programme, or with `curl -X POST -H 'Content-Type: application/json' http://127.0.0.1:8563/api/scenario -d '{"name":"frontal"}'` (a request from another web origin gets 403). `http://127.0.0.1:8563/?autoplay=frontal` drives on the highway, then crashes. The investigation sheet's "Download EDR report" opens a printable report of one record. Scenarios: `idle`, `highway`, `hard-brake`, `rear-end`, `frontal`, `pothole` (the hard brake and the pothole must not trigger).
 
 ### 6. AI reader
 
@@ -220,11 +225,11 @@ The dashboard runs the same reader when you press "Reconstruct with AI". Options
 
 ```bash
 make check                                # all of the below, in this order
-make HOST=1 test                          # ring buffer, trigger, record, store, end-to-end pipeline, crash points
+make HOST=1 test                          # ring buffer, trigger and its conformance matrix, record, store, pipeline, ticks, verifier JSON, crash points
 make HOST=1 SAN=1 test                    # the same under AddressSanitizer and UBSan (build/host-san)
 make HOST=1 SAN=1 fuzz-smoke              # 100,000 mutated records through the verifier and its JSON (make check runs 4,000)
 node host/edr-reader/test-citations.mjs   # the AI reader's citation checker
-node host/dashboard/js/test-*.mjs         # dashboard: records, scorecard, report, tamper wall
+for t in host/dashboard/js/test-*.mjs; do node "$t"; done   # dashboard: records, report, scorecard, tamper wall
 python3 host/plug-pull/test_score.py      # plug-pull scoring
 host/qemu/test-plug-pull.sh               # plug-pull harness, dry run
 ```

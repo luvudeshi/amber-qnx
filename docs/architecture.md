@@ -96,7 +96,7 @@ The phase-1 commit, `fsync` included, runs inside the recorder's 10 ms loop on p
 
 If power fails before phase 2, the phase-1 file alone is a valid, verifiable record. The recorder counts phase-1 commits as on time or late against the deadline (`commits_on_time`, `commits_late`) and failed commits as `commits_failed`. Those counters go to the bus, the dashboard and `commit.log`.
 
-Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`, and edr-mgr refuses to erase a locked event. <!-- WS1: reword once format v3 lands --> Two gaps are being fixed in the record format: the lock is decided on the delta-V seen so far, so an event whose power died before phase 2 (phase-1 file only, sealed at the trigger, around 8 km/h) is stored unlocked; and the verifier does not yet re-check the flags of an erase tombstone, so a writer of the store could turn a locked record into a tombstone that passes. See [security.md](security.md#erase-by-tombstone).
+Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`, and edr-mgr refuses to erase a locked event. The lock is decided on the delta-V seen so far, so an event whose power died before phase 2 (phase-1 file only, sealed at the trigger, around 8 km/h) is not locked; edr-mgr refuses to erase it anyway, as an incomplete event kept as evidence. In record format 3 the signed hash covers the header, flags included, so a locked record cannot be turned into an erase tombstone that passes. See [security.md](security.md#erase-by-tombstone).
 
 ### 6. Store
 
