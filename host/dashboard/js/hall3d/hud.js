@@ -43,12 +43,12 @@ export class Hud {
       h('dl', { class: 'ph-list' },
         row('Kinetic energy', 'ph-ke', 'J/kg', 'ph-ke2'),
         row('Distance to stop', 'ph-stop', 'm', 'ph-stop2'),
-        h('div', { class: 'ph-row ph-trig' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8' }))));
+        h('div', { class: 'ph-row ph-trig' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }))));
     this.crash = h('section', { class: 'ph-crash', hidden: true },
       h('div', { class: 'ph-dvwrap' }, h('p', { class: 'ph-cap', id: 'ph-dvcap', text: 'Delta-V from the sealed record, km/h' }), this.dv),
       h('dl', { class: 'ph-list two' },
         row('Deceleration, 10 ms', 'ph-g', 'g', 'ph-g2'),
-        row('Energy absorbed', 'ph-e', 'J/kg', 'ph-e2'),
+        row('Kinetic energy lost by the car', 'ph-e', 'J/kg', 'ph-e2'),
         row('Car travel', 'ph-s', 'm', 'ph-s2'),
         row('Occupant', 'ph-o', '', 'ph-o2')));
     this.legend = h('p', { class: 'ph-legend' },
@@ -144,30 +144,48 @@ export class Hud {
   }
 
   /* ---------------- the crash, from the sealed record ---------------- */
-  updateCrash(P, ms) {
+  /**
+   * The crash instruments at record time ms. Once the replay has reached the end of the
+   * record (or the record is sealed and shown at rest: final), the headline numbers are the
+   * peaks, not the values at the last sample.
+   */
+  updateCrash(P, ms, final = false) {
     const $ = (id) => this.el.querySelector('#' + id);
     if (!P || !P.v) return;
     ms = Math.min(ms, P.end);
+    const done = final || ms >= P.end;
     const k = Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)));
     let pk = 0; for (let i = 1; i <= k; i++) pk = Math.max(pk, Math.abs(P.g[i]));
     const gi = ms > 0 ? Math.abs(P.g[Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)))]) : 0;
-    set($('ph-g'), num(gi, 1));
-    set($('ph-g2'), ms >= P.peakAt[1]
-      ? `Peak ${num(P.peakG, 1)} g at ${P.peakAt[0]}–${P.peakAt[1]} ms, from the delta-V slope`
-      : `Peak so far ${num(pk, 1)} g, from the delta-V slope`);
+    set($('ph-g').parentElement.previousElementSibling, done ? 'Peak deceleration, 10 ms' : 'Deceleration, 10 ms');
+    set($('ph-g'), num(done ? P.peakG : gi, 1));
+    set($('ph-g2'), done
+      ? `At ${P.peakAt[0]}–${P.peakAt[1]} ms, from the delta-V slope`
+      : ms >= P.peakAt[1] ? `Peak ${num(P.peakG, 1)} g at ${P.peakAt[0]}–${P.peakAt[1]} ms, from the delta-V slope`
+        : `Peak so far ${num(pk, 1)} g, from the delta-V slope`);
     const v = P.v0 + at(P.dv, ms);
     const dE = 0.5 * ((P.v0 / 3.6) ** 2 - (v / 3.6) ** 2);
     set($('ph-e'), num(Math.max(0, dE), 1));
-    set($('ph-e2'), `½(v₀² − v²), a ${num(Math.max(0, dE) / 9.80665, 1)} m drop; ${num((Math.max(0, dE) * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed)`);
+    set($('ph-e2'), `½(v₀² − v²), a ${num(Math.max(0, dE) / 9.80665, 1)} m drop; ${num((Math.max(0, dE) * MASS_KG) / 1000, 0)} kJ at ${num(MASS_KG)} kg (assumed); some of it moves what was hit`);
     set($('ph-s'), num(at(P.s, ms), 2));
     set($('ph-s2'), `∫v dt from ${num(P.v0, 1)} km/h`);
     set($('ph-dvcap'), P.trigger != null && ms >= P.trigger
       ? `Delta-V from the sealed record, km/h. Part 563 trigger at ${P.trigger} ms (shaded: its 150 ms window)`
       : 'Delta-V from the sealed record, km/h');
-    const occ = P.occ[Math.min(250, Math.round(ms))];
-    set($('ph-o'), P.belted ? 'Belted' : 'Unbelted');
+    const i1 = Math.min(250, Math.round(ms));
+    const occ = P.occ[i1];
+    let occMax = 0; for (let i = 0; i <= i1; i++) occMax = Math.max(occMax, P.occ[i]);
     const oiv = P.oiv && ms >= P.oiv.ms ? `. If unbelted (flail-space model): hits the interior at ${num(P.oiv.ms_s, 1)} m/s` : '';
-    set($('ph-o2'), `${P.belted ? 'Moves' : 'Flies'} ${num(Math.max(0, occ) * 100, 0)} cm forward in the car (model)${oiv}`);
+    if (done) {
+      // after the replay: the largest forward excursion is the headline
+      set($('ph-o').parentElement.previousElementSibling, P.belted ? 'Occupant, belted' : 'Occupant, unbelted');
+      set($('ph-o'), `${num(occMax * 100, 0)} cm`);
+      set($('ph-o2'), `Furthest forward in the car (model)${oiv}`);
+    } else {
+      set($('ph-o').parentElement.previousElementSibling, 'Occupant');
+      set($('ph-o'), P.belted ? 'Belted' : 'Unbelted');
+      set($('ph-o2'), `${P.belted ? 'Moves' : 'Flies'} ${num(Math.max(0, occ) * 100, 0)} cm forward in the car (model), most so far ${num(occMax * 100, 0)} cm${oiv}`);
+    }
     this.drawDv(P, ms);
   }
 

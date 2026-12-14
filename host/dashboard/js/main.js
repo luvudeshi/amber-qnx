@@ -4,7 +4,7 @@
 import { $, h, signed, minus, reducedMotion } from './util.js';
 import { Hall, PLAN, recordSpeed } from './hall.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
-import { Shelf, Investigation, keepThumb, crashFor } from './shelf.js';
+import { Shelf, Investigation, keepThumb, crashFor, setStillRenderer } from './shelf.js';
 import { pickRecord, recordKey, tickCounts } from './records.js';
 import { Report } from './report.js';
 import { Tamper } from './security.js';
@@ -44,6 +44,9 @@ async function makeHall() {
   return new Hall($('hall'));
 }
 const hall = await makeHall();
+// records sealed before this page opened get a still from the same 3D hall (2D hall: its own drawing)
+// (posed from the crash's newest file: both phases share one still)
+if (hall.stillFor) setStillRenderer((rec, deliver) => hall.stillFor(crashFor(shelf.records || [], rec.seq) || rec, deliver));
 const inv = new Investigation();
 const report = new Report(inv);
 const say = (t) => { $('sr-status').textContent = t; };
@@ -150,11 +153,13 @@ function onTel(m) {
   // the speed when the scripted event happens (the pothole is met at a lower speed than the run starts at)
   const ev = EVENT_AT[m.scn];
   if (ev && tau != null && tau >= ev[0] && st.vEvent == null) st.vEvent = m.v;
+  // the emergency stop is "from" the speed on the last frame before the brake came on
+  if (m.scn === 'hard-brake' && tau != null && st.vBrake == null) { if (m.brake) st.vBrake = st.vPrev ?? m.v; else st.vPrev = m.v; }
   // not a crash: the point of the test
   if (tau != null && !st.noted && r.events === st.events) {
     if (m.scn === 'hard-brake' && tau >= 7.8) {
       st.noted = true;
-      note('Not a crash: no record', `Emergency stop from ${Math.round(st.maxV)} km/h. The recorder saw hard braking, not an impact, so it kept nothing.`, '', 9000);
+      note('Not a crash: no record', `Emergency stop from ${Math.round(st.vBrake ?? st.vEvent ?? m.v)} km/h. The recorder saw hard braking, not an impact, so it kept nothing.`, '', 9000);
     } else if (m.scn === 'pothole' && tau >= 6.5) {
       st.noted = true;
       note('Not a crash: no record', `A pothole jolt at ${Math.round(st.vEvent ?? m.v)} km/h. A short, sharp jolt isn’t a crash, so the recorder kept nothing.`, '', 9000);

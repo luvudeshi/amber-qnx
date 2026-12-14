@@ -17,6 +17,12 @@ import { runwayTexture, gridWallTexture, impactZoneTexture } from './textures.js
 const HALL_DARK = '#07080A';        // the hall beyond the lights
 
 export const LAYER_NO_REFLECT = 2;   // glass and small interior parts: not drawn in the floor reflection
+export const LAYER_REFLECT = 3;      // what stands on the floor and shows in it
+
+/** Let an object (and its children) show in the floor, except parts kept out of it and floor decals. */
+export function reflectInFloor(root) {
+  root.traverse((o) => { if (o.layers.isEnabled(0) && !o.userData.noReflect) o.layers.enable(LAYER_REFLECT); });
+}
 const ASSETS = 'assets/';
 const PERIOD = 12;                   // m: columns and light strips repeat every 12 m
 
@@ -45,25 +51,34 @@ const LensShader = {
     }`,
 };
 
-/** Planar reflection of the scene in the floor: a mirrored camera rendered at reduced size, mip-mapped for roughness. */
+/**
+ * Contact reflection in the floor. A mirrored camera renders only what stands on the
+ * floor (cars, barrier, cones, debris: LAYER_REFLECT), with its depth. The floor shader
+ * rebuilds where each reflected point is and fades it with its distance from the floor
+ * point that shows it, as sealed concrete does: the tyres and sills reflect, the flanks
+ * barely, the hall and its lights not at all.
+ */
 class FloorMirror {
   constructor(renderer) {
     this.renderer = renderer;
     this.cam = new THREE.PerspectiveCamera();
-    this.cam.layers.enableAll();
-    this.cam.layers.disable(LAYER_NO_REFLECT);
+    this.cam.layers.set(LAYER_REFLECT);
     this.rt = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, samples: 0 });
+    this.rt.depthTexture = new THREE.DepthTexture(16, 16, THREE.UnsignedIntType);
     this.matrix = new THREE.Matrix4();
+    this.inv = new THREE.Matrix4();
     this.scale = 0.5;
     this.enabled = true;
+    this.clear = new THREE.Color(0, 0, 0);
   }
   setSize(w, h) { this.rt.setSize(Math.max(16, Math.round(w * this.scale)), Math.max(16, Math.round(h * this.scale))); }
-  render(scene, camera, hide) {
+  render(scene, camera) {
     const c = this.cam;
     camera.updateMatrixWorld();
     const p = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-    const look = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion())).add(p);
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+    const q = camera.getWorldQuaternion(new THREE.Quaternion());
+    const look = new THREE.Vector3(0, 0, -1).applyQuaternion(q).add(p);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
     c.position.set(p.x, -p.y, p.z);
     c.up.set(up.x, -up.y, up.z);
     c.lookAt(look.x, -look.y, look.z);
@@ -73,47 +88,91 @@ class FloorMirror {
     c.updateMatrixWorld();
     this.matrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
     this.matrix.multiply(c.projectionMatrix).multiply(c.matrixWorldInverse);
-    for (const o of hide) o.visible = false;
+    this.inv.copy(c.matrixWorld).multiply(c.projectionMatrixInverse);
     const r = this.renderer;
     const prev = r.getRenderTarget();
+    // the shadow maps are the main pass's business (this camera sees only a few layers)
+    const sm = r.shadowMap.needsUpdate;
+    r.shadowMap.needsUpdate = false;
+    const bg = scene.background, fog = scene.fog;
+    scene.background = null; scene.fog = null;
+    const cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha();
     r.setRenderTarget(this.rt);
+    r.setClearColor(this.clear, 0);
     r.clear();
     r.render(scene, c);
     r.setRenderTarget(prev);
-    for (const o of hide) o.visible = true;
+    r.setClearColor(cc, ca);
+    scene.background = bg; scene.fog = fog;
+    r.shadowMap.needsUpdate = sm;
   }
 }
 
 /**
- * The reflections: a dark studio of light panels (overhead strip banks along the
- * runway, tall softboxes either side, warm and cool kickers), baked once into a
- * PMREM. Replaces a photographed HDRI: a crash lab is dark between its lights.
+ * The reflections: a dark studio baked once into a PMREM (a crash lab is dark between its
+ * lights, so no photographed HDRI). The probe sits about a car's height above a black floor:
+ * every direction below the horizon is near black, which draws the dark horizon line along
+ * the lower body. Long thin light bars run the length of both side walls, a few degrees
+ * either side of the horizon, so the doors and sills carry two or three crisp highlight
+ * lines; strip banks overhead give the hood and roof theirs; warm and cool kickers ahead
+ * and behind.
  */
 function studioEnvironment(renderer) {
   const s = new THREE.Scene();
-  const room = new THREE.Mesh(new THREE.BoxGeometry(60, 16, 60), new THREE.MeshBasicMaterial({ color: '#0b0c0e', side: THREE.BackSide }));
-  room.position.y = 7.99;
+  const basic = (c, k = 1) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), side: THREE.DoubleSide });
+  const room = new THREE.Mesh(new THREE.BoxGeometry(70, 20, 70), new THREE.MeshBasicMaterial({ color: '#08090b', side: THREE.BackSide }));
+  room.position.y = 7;
   s.add(room);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#16171a' }));
-  floor.position.y = 0.01;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(70, 70).rotateX(-Math.PI / 2), basic('#000000'));
+  floor.position.y = -2.95;
   s.add(floor);
-  const panel = (w, h, pos, look, k, color = '#ffffff') => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), side: THREE.DoubleSide }));
+  const panel = (w, h, pos, look, mat) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     m.position.set(...pos);
     m.lookAt(...look);
     s.add(m);
   };
-  for (const x of [-3.2, 0, 3.2]) panel(0.7, 36, [x, 13, 0], [x, 0, 0], 7);           // overhead strip banks
-  panel(22, 2.2, [-15, 3.2, 0], [0, 3.2, 0], 2.6);                                  // side softboxes: door highlight lines
-  panel(22, 2.2, [15, 3.2, 0], [0, 3.2, 0], 3.2);
-  panel(22, 0.5, [15, 7.5, 0], [0, 7.5, 0], 5);
-  panel(8, 3, [0, 4, 24], [0, 1, 0], 1.6, '#FFD9B0');                               // warm kicker ahead
-  panel(8, 3, [0, 4, -24], [0, 1, 0], 1.2, '#B4CCFF');                              // cool behind
+  // the side walls: a dim grey cyclorama above a black skirt (the horizon), with light bars
+  for (const x of [-16, 16]) {
+    const side = x > 0 ? 1.15 : 0.85;
+    panel(70, 12, [x, 4.6, 0], [0, 4.6, 0], basic('#20232a', side));
+    panel(70, 0.9, [x * 0.99, -1.25, 0], [0, -1.25, 0], basic('#ffffff', 5.5 * side));   // low bar: the sill line
+    panel(70, 0.35, [x * 0.99, -0.35, 0], [0, -0.35, 0], basic('#ffffff', 9 * side));    // just under the horizon: the door's crisp line
+    panel(70, 0.6, [x * 0.99, 1.1, 0], [0, 1.1, 0], basic('#F4F1EA', 4.5 * side));       // shoulder line
+    panel(70, 2.6, [x * 0.99, 4.2, 0], [0, 4.2, 0], basic('#E8EEF8', 1.8 * side));       // soft upper box
+  }
+  for (const x of [-4.5, -1.5, 1.5, 4.5]) panel(0.5, 50, [x, 12, 0], [x, 0, 0], basic('#ffffff', 8));   // overhead strip banks
+  panel(10, 3.5, [0, 3, 30], [0, 1, 0], basic('#FFD9B0', 2.2));                                          // warm kicker ahead
+  panel(10, 3.5, [0, 3, -30], [0, 1, 0], basic('#B4CCFF', 1.6));                                         // cool behind
   const pm = new THREE.PMREMGenerator(renderer);
-  const rt = pm.fromScene(s, 0.03);
+  const rt = pm.fromScene(s, 0.012, 0.1, 200);
   pm.dispose();
   s.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
   return rt.texture;
+}
+
+/**
+ * The camera's shutter on the hall going by: a texture smeared along the direction of
+ * travel by the distance covered while the shutter is open (uSmear, metres, shared).
+ * perUnit: metres per texture unit along that axis; axis 'u' or 'v'. Map and emissive map.
+ */
+function shutterSmear(mat, smear, perUnit, axis) {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (sh, r) => {
+    prev?.call(mat, sh, r);
+    sh.uniforms.uSmear = smear;
+    const d = axis === 'u' ? `vec2(uSmear / ${perUnit.toFixed(3)}, 0.0)` : `vec2(0.0, uSmear / ${perUnit.toFixed(3)})`;
+    const tap = (tex, uv) => `(uSmear > 0.002 ? (texture2D(${tex}, ${uv} - 0.5 * ${d}) + texture2D(${tex}, ${uv} - 0.3 * ${d}) + texture2D(${tex}, ${uv} - 0.1 * ${d}) + texture2D(${tex}, ${uv} + 0.1 * ${d}) + texture2D(${tex}, ${uv} + 0.3 * ${d}) + texture2D(${tex}, ${uv} + 0.5 * ${d})) / 6.0 : texture2D(${tex}, ${uv}))`;
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uSmear;');
+    if (mat.map && !sh.fragmentShader.includes('uBlurX')) {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP\n  diffuseColor *= ${tap('map', 'vMapUv')};\n#endif`);
+    }
+    if (mat.emissiveMap) {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#ifdef USE_EMISSIVEMAP\n  totalEmissiveRadiance *= ${tap('emissiveMap', 'vEmissiveMapUv')}.rgb;\n#endif`);
+    }
+  };
+  mat.customProgramCacheKey = () => 'smear-' + axis + perUnit;
+  mat.needsUpdate = true;
 }
 
 export class Stage {
@@ -134,6 +193,7 @@ export class Stage {
     this.camera.position.set(6, 1.6, 6);
     this.camera.lookAt(0, 0.5, 0);
     this.camera.layers.enable(LAYER_NO_REFLECT);
+    this.camera.layers.enable(LAYER_REFLECT);
     this.mirror = new FloorMirror(r);
     this.quality = 3;
     this.w = 1; this.h = 1;
@@ -180,34 +240,46 @@ export class Stage {
     const S = this.scene;
     // polished concrete: the worn-floor PBR set, sealed (lower roughness) and mirrored
     const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.42, envMapIntensity: 0.5, metalness: 0, color: new THREE.Color('#7E7C77') });
-    const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, uReflMat: { value: this.mirror.matrix }, uReflOn: { value: 1 }, uBlurX: { value: 0 } };
+    const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, tReflDepth: { value: this.mirror.rt.depthTexture }, uReflMat: { value: this.mirror.matrix }, uReflInv: { value: this.mirror.inv }, uReflOn: { value: 1 }, uBlurX: { value: 0 }, uReflTexel: { value: new THREE.Vector2(1 / 16, 1 / 16) } };
     floorMat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, refl);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform mat4 uReflMat; uniform float uReflOn; uniform float uBlurX;')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform sampler2D tReflDepth; uniform mat4 uReflMat; uniform mat4 uReflInv; uniform float uReflOn; uniform float uBlurX; uniform vec2 uReflTexel;')
         // motion blur of the concrete along the direction of travel (an exposure, not a filter on the car)
         .replace('#include <map_fragment>', `
           #ifdef USE_MAP
             vec4 sampledDiffuseColor;
             if (uBlurX > 0.0001) {
               sampledDiffuseColor = vec4(0.0);
-              for (int i = 0; i < 6; i++) { sampledDiffuseColor += texture2D(map, vMapUv + vec2(0.0, uBlurX * (float(i) / 5.0 - 0.5))); }
-              sampledDiffuseColor /= 6.0;
+              for (int i = 0; i < 8; i++) { sampledDiffuseColor += texture2D(map, vMapUv + vec2(0.0, uBlurX * (float(i) / 7.0 - 0.5))); }
+              sampledDiffuseColor /= 8.0;
             } else sampledDiffuseColor = texture2D(map, vMapUv);
             diffuseColor *= sampledDiffuseColor;
           #endif`)
-        .replace('float roughnessFactor = roughness;', 'float roughnessFactor = roughness;')
         .replace('#include <opaque_fragment>', `
           if (uReflOn > 0.5) {
             vec4 rc = uReflMat * vec4(vWPos, 1.0);
-            vec2 ruv = rc.xy / rc.w + normal.xy * 0.018;
-            float lod = clamp(roughnessFactor * 6.0, 2.2, 5.5);
-            vec3 rcol = textureLod(tReflect, ruv, lod).rgb;
-            vec3 V = normalize(vViewPosition);
-            float fres = 0.05 + 0.95 * pow(1.0 - clamp(dot(V, normal), 0.0, 1.0), 5.0);
-            float k = clamp((1.0 - roughnessFactor) * 0.9, 0.0, 1.0) * mix(0.35, 1.0, fres);
-            outgoingLight = mix(outgoingLight, outgoingLight + rcol, k * 0.5);
+            vec2 ruv = rc.xy / rc.w;
+            // where the reflected point is: its distance from this floor point sets the fade and the blur
+            float dep = texture2D(tReflDepth, ruv).r;
+            if (dep < 0.99999) {
+              vec4 q = uReflInv * vec4(ruv * 2.0 - 1.0, dep * 2.0 - 1.0, 1.0);
+              float dist = length(q.xyz / q.w - vWPos);
+              float fade = exp(-dist * 2.6);
+              ruv += normal.xy * 0.01 * (0.3 + dist);
+              float lod = clamp(0.8 + dist * 3.5 + roughnessFactor * 1.5, 0.8, 5.0);
+              vec2 o = uReflTexel * exp2(lod) * 0.6;
+              vec4 r4 = textureLod(tReflect, ruv + vec2(o.x, o.y * 0.4), lod) + textureLod(tReflect, ruv - vec2(o.x, o.y * 0.4), lod)
+                      + textureLod(tReflect, ruv + vec2(-o.x * 0.4, o.y), lod) + textureLod(tReflect, ruv + vec2(o.x * 0.4, -o.y), lod);
+              vec3 rcol = r4.rgb * 0.25;
+              float cover = clamp(r4.a * 0.25, 0.0, 1.0);
+              vec3 V = normalize(vViewPosition);
+              float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(V, normal), 0.0, 1.0), 5.0);
+              float k = clamp(1.0 - roughnessFactor, 0.0, 1.0) * mix(0.35, 1.0, fres) * fade;
+              // the reflection replaces some of the floor's own light where something stands on it
+              outgoingLight = mix(outgoingLight, outgoingLight * (1.0 - 0.45 * cover) + rcol, k * 0.6);
+            }
           }
           #include <opaque_fragment>`);
     };
@@ -227,6 +299,8 @@ export class Stage {
     const runGeo = new THREE.PlaneGeometry(8, 320);
     runGeo.rotateX(-Math.PI / 2);
     runGeo.translate(0, 0.002, 110);
+    this.smear = { value: 0 };
+    shutterSmear(runMat, this.smear, 40, 'v');
     this.runway = new THREE.Mesh(runGeo, runMat);
     this.runway.receiveShadow = true;
     this.runway.renderOrder = 1;
@@ -240,6 +314,7 @@ export class Stage {
     const wallGeo = new THREE.PlaneGeometry(320, 4);
     wallGeo.rotateY(Math.PI / 2);
     wallGeo.translate(-5.2, 2, 110);
+    shutterSmear(wallMat, this.smear, 4, 'u');
     this.gridWall = new THREE.Mesh(wallGeo, wallMat);
     this.gridWall.receiveShadow = true;
     S.add(this.gridWall);
@@ -255,6 +330,7 @@ export class Stage {
     const tiled = (rep) => { const o = {}; for (const [k, t] of Object.entries(cw)) { o[k] = t.clone(); o[k].repeat.set(rep[0], rep[1]); o[k].needsUpdate = true; } return o; };
     const farT = tiled([80, 3]);
     const farMat = new THREE.MeshStandardMaterial({ map: farT.map, normalMap: farT.normalMap, roughnessMap: farT.arm, aoMap: farT.arm, color: '#4a4c4f', envMapIntensity: 0.6 });
+    shutterSmear(farMat, this.smear, 4, 'u');
     for (const x of [-14, 14]) {
       const g = new THREE.PlaneGeometry(320, 11);
       g.rotateY(x < 0 ? Math.PI / 2 : -Math.PI / 2);
@@ -350,6 +426,8 @@ export class Stage {
     rig.add(rim, rim.target);
     const fill = this.fill = new THREE.HemisphereLight('#B9C4D6', '#16171A', 0.18);
     this.scene.add(fill);
+    // the mirror camera sees only LAYER_REFLECT: the lights have to be on it too
+    this.scene.traverse((o) => { if (o.isLight) o.layers.enable(LAYER_REFLECT); });
   }
 
   buildPost() {
@@ -368,7 +446,7 @@ export class Stage {
     c.addPass(this.gtao);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(16, 16), 0.16, 0.2, 9.0);
     const bloomSize = this.bloom.setSize.bind(this.bloom);     // bloom only has to catch the light fixtures: half resolution
-    this.bloom.setSize = (w, h) => bloomSize(Math.ceil(w / 2), Math.ceil(h / 2));
+    this.bloom.setSize = (w, h) => { const d = this.quality >= 3 ? 2 : 3; bloomSize(Math.ceil(w / d), Math.ceil(h / d)); };
     c.addPass(this.bloom);
     c.addPass(new OutputPass());
     this.smaa = new SMAAPass();
@@ -394,6 +472,7 @@ export class Stage {
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
     this.mirror.setSize(w * pr, h * pr);
+    this.floorRefl.uReflTexel.value.set(1 / this.mirror.rt.width, 1 / this.mirror.rt.height);
     this.lens.uniforms.uRes.value.set(w * pr, h * pr);
   }
   /**
@@ -406,7 +485,7 @@ export class Stage {
     this.quality = q; this.qualitySet = true;
     this.gtao.enabled = q >= 3;
     this.mirror.enabled = q >= 1;
-    this.mirror.scale = q >= 3 ? 0.5 : q >= 2 ? 0.42 : 0.33;
+    this.mirror.scale = q >= 2 ? 0.5 : 0.4;
     this.floorRefl.uReflOn.value = this.mirror.enabled ? 1 : 0;
     this.bloom.enabled = true;
     this.smaa.enabled = q >= 1;
@@ -440,10 +519,34 @@ export class Stage {
     this.rig.updateMatrixWorld(true);
   }
 
-  render(hide = []) {
+  /**
+   * A 4:3 still for the shelf, from camera cam: drawn straight to the top-left of the canvas
+   * (tone-mapped, no post chain, no floor mirror) and copied out in the same task; the
+   * caller renders the real frame over it before it is ever shown.
+   */
+  renderStill(cam, outW = 352, outH = 264) {
+    const r = this.renderer, W = this.w, H = this.h;
+    const vh = Math.max(1, Math.min(H, Math.round(W * 0.75))), vw = Math.round(vh * 4 / 3);
+    cam.aspect = 4 / 3; cam.updateProjectionMatrix();
+    const reflOn = this.floorRefl.uReflOn.value;
+    this.floorRefl.uReflOn.value = 0;
+    r.setRenderTarget(null);
+    r.shadowMap.needsUpdate = true;
+    r.setViewport(0, H - vh, vw, vh); r.setScissor(0, H - vh, vw, vh); r.setScissorTest(true);
+    r.render(this.scene, cam);
+    r.setScissorTest(false); r.setViewport(0, 0, W, H);
+    this.floorRefl.uReflOn.value = reflOn;
+    const c = document.createElement('canvas');
+    c.width = outW; c.height = outH;
+    const pr = r.getPixelRatio();
+    c.getContext('2d').drawImage(this.canvas, 0, 0, Math.round(vw * pr), Math.round(vh * pr), 0, 0, outW, outH);
+    return c;
+  }
+
+  render() {
     const r = this.renderer;
     r.shadowMap.needsUpdate = true;
-    if (this.mirror.enabled) this.mirror.render(this.scene, this.camera, [this.floor, this.runway, this.impactZone.children[0], ...hide]);
+    if (this.mirror.enabled) this.mirror.render(this.scene, this.camera);
     this.composer.render();
   }
 }

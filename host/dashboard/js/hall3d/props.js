@@ -48,7 +48,8 @@ export class Barrier {
     for (const z of [0.62, 1.85, 3.1]) box(1.56, 0.1, 0.12, steel, 0, 0.3, z);
     box(1.62, 0.03, 2.55, steel, 0, 0.395, 1.9);
     // stacked ballast plates, two stacks
-    for (const z of [1.25, 2.45]) for (let k = 0; k < 4; k++) box(1.42, 0.085, 0.95, plate, 0, 0.455 + k * 0.092, z, 0.012);
+    const ballast = new THREE.MeshStandardMaterial({ map: brushed, color: '#8C9298', roughness: 0.55, metalness: 0.65 });
+    for (const z of [1.25, 2.45]) for (let k = 0; k < 4; k++) box(1.42, 0.085, 0.95, ballast, 0, 0.455 + k * 0.092, z, 0.012);
     // tie rods through the stacks
     for (const z of [0.85, 1.65, 2.05, 2.85]) for (const x of [-0.62, 0.62]) {
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 10), steel);
@@ -72,16 +73,23 @@ export class Barrier {
     lamp.position.set(0.12, 0.96, 1.74); g.add(lamp);
     // tow hitch at the back
     box(0.1, 0.08, 0.35, steel, 0, 0.3, 3.3);
-    // wheels: tyre and steel rim, on stub axles
+    // nuts on the tie rods
+    const nutGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.03, 6);
+    for (const z of [0.85, 1.65, 2.05, 2.85]) for (const x of [-0.62, 0.62]) { const n = new THREE.Mesh(nutGeo, steel); n.position.set(x, 0.825, z); g.add(n); }
+    // wheels: a lathed tyre (bead, bulged sidewall, rounded shoulders, grooved tread with
+    // cross-cut blocks) on a dished steel rim with five wheel nuts
     this.wheels = [];
-    const rim = new THREE.MeshStandardMaterial({ color: '#8A9096', roughness: 0.3, metalness: 0.9 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#34373B', roughness: 0.42, metalness: 0.6, side: THREE.DoubleSide });
+    const tyre = trolleyTyre();
     for (const [x, z] of [[0.86, 0.95], [-0.86, 0.95], [0.86, 2.75], [-0.86, 2.75]]) {
       const w = new THREE.Group();
-      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.15, 32), rubber);
-      const r = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.155, 24), rim);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.17, 12), steel);
-      w.add(t, r, hub);
-      w.rotation.z = Math.PI / 2; w.position.set(x * 1.06, 0.2, z);
+      w.add(new THREE.Mesh(tyre.geo, tyre.mat), new THREE.Mesh(tyre.rim, rimMat));
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2, n = new THREE.Mesh(nutGeo, steel);
+        n.scale.set(0.55, 0.9, 0.55); n.position.set(Math.cos(a) * 0.04, 0.066, Math.sin(a) * 0.04);
+        w.add(n);
+      }
+      w.rotation.z = x > 0 ? -Math.PI / 2 : Math.PI / 2; w.position.set(x * 1.06, 0.21, z);
       g.add(w); this.wheels.push(w);
     }
     g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -89,6 +97,29 @@ export class Barrier {
   }
   /** crushed: 0..1 of the honeycomb's crush (illustration) */
   setCrush(f) { const k = 1 - 0.55 * f; this.face.scale.z = k; this.face.position.z = 0.45 * (1 - k); }
+}
+
+/** The trolley's tyre and rim, lathed about +y (the rim's face at +y). Radius 0.21 m. */
+function trolleyTyre() {
+  const V = (x, y) => new THREE.Vector2(x, y);
+  const prof = [V(0.135, -0.074), V(0.16, -0.079), V(0.186, -0.077), V(0.2, -0.068), V(0.208, -0.055), V(0.21, -0.04),
+    V(0.21, -0.03), V(0.2, -0.028), V(0.2, -0.016), V(0.21, -0.014), V(0.21, 0.014), V(0.2, 0.016), V(0.2, 0.028), V(0.21, 0.03),
+    V(0.21, 0.04), V(0.208, 0.055), V(0.2, 0.068), V(0.186, 0.077), V(0.16, 0.079), V(0.135, 0.074)];
+  const geo = new THREE.LatheGeometry(prof, 56);
+  // cross-cut tread blocks: a bump pattern on the crown (u around, v along the profile)
+  const c = document.createElement('canvas'); c.width = 512; c.height = 64;
+  const x = c.getContext('2d');
+  x.fillStyle = '#808080'; x.fillRect(0, 0, 512, 64);
+  x.fillStyle = '#202020';
+  for (let i = 0; i < 48; i++) { const u = (i / 48) * 512; x.fillRect(u, 15, 3.5, 13); x.fillRect(u + 5, 36, 3.5, 13); }
+  x.fillStyle = '#9a9a9a';
+  for (const v of [4, 58]) for (let i = 0; i < 96; i++) x.fillRect((i / 96) * 512, v, 2, 2);     // sidewall ribs
+  const bump = new THREE.CanvasTexture(c);
+  const mat = new THREE.MeshStandardMaterial({ color: '#17181A', roughness: 0.78, bumpMap: bump, bumpScale: 2.5 });
+  const rimProf = [V(0.0, 0.062), V(0.05, 0.062), V(0.058, 0.055), V(0.07, 0.04), V(0.115, 0.036), V(0.124, 0.048), V(0.13, 0.07),
+    V(0.138, 0.074), V(0.138, 0.066), V(0.13, 0.06), V(0.128, -0.06), V(0.138, -0.066), V(0.138, -0.074), V(0.12, -0.074)];
+  const rim = new THREE.LatheGeometry(rimProf, 40);
+  return { geo, mat, rim };
 }
 
 /** Glass and plastic fragments: ballistic from the contact face, in record time. */
@@ -183,6 +214,7 @@ export function contactBlob(w, l, strength = 0.7) {
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, opacity: strength, color: '#000', polygonOffset: true, polygonOffsetFactor: -5 }));
   m.position.y = 0.006;
   m.renderOrder = 4;
+  m.userData.noReflect = true;       // a floor decal: not in the floor mirror
   return m;
 }
 

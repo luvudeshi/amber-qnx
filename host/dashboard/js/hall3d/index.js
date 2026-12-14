@@ -9,7 +9,8 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { Hall, PLAN } from '../hall.js';
 import { $, clamp, ease, fitCanvas, reducedMotion, FONT_NUM, FONT_UI, minus } from '../util.js';
 import { makeBubbles, makeCaustics } from '../resin.js';
-import { Stage } from './stage.js';
+import { renderStillFrame } from '../scene.js';
+import { Stage, reflectInFloor } from './stage.js';
 import { CarRig, CAR } from './car.js';
 import { Dummy, makeBelt, Airbag } from './dummy.js';
 import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks, labDressing } from './props.js';
@@ -83,6 +84,10 @@ export class Hall3D extends Hall {
 
   fail() {
     this.mode3d = false;
+    this.failed = true;
+    // stills asked for while loading: the 2D hall's drawing
+    for (const [, job] of this.stills || []) { const c = renderStillFrame(job.rec); for (const cb of job.cbs) cb(c); }
+    this.stills?.clear();
     this.el.classList.remove('loading3d', 'three');
     this.loadEl?.remove();
     if (this.slowmoHome && $('slowmo').parentElement !== this.slowmoHome) this.slowmoHome.insertBefore($('slowmo'), this.slowmoHome.querySelector('.hall-readout'));
@@ -146,6 +151,8 @@ export class Hall3D extends Hall {
     const cones = coneRow(coneG.scene, 8, [[-3.3, 3.6], [-3.3, 5.6], [-3.3, 7.6], [3.3, 6.4], [3.3, 8.4], [3.3, 10.4], [-3.3, -6.5], [-3.3, -9]].map(([x, z]) => ({ x, z })));
     st.impactZone.add(cones);
     st.impactZone.add(labDressing());
+    // what shows in the floor: the cars, the barrier, the cones, the debris
+    for (const o of [this.car.root, this.other.root, this.barrier.root, this.shards.root, cones]) reflectInFloor(o);
     this.swerve = predictSwerve();
     this.hud = new Hud(this.el);
     // compile every program up front so the first crash doesn't stutter
@@ -230,13 +237,68 @@ export class Hall3D extends Hall {
     this.flashAt = performance.now();
   }
 
+  /* ---------------- stills for the shelf ---------------- */
+  /** Queue a still of a record's crash (the wreck at rest, posed from the record). */
+  stillFor(rec, deliver) {
+    if (this.failed) return false;
+    this.stills ||= new Map();
+    const key = `${rec.seq}-${rec.time_zero_ms}`;
+    const job = this.stills.get(key);
+    if (job) job.cbs.push(deliver);
+    else this.stills.set(key, { rec, cbs: [deliver] });
+    return true;
+  }
+
+  /** One queued still per frame, between frames of the live picture (which is redrawn after it). */
+  renderStillJob(now) {
+    const [key, job] = this.stills.entries().next().value;
+    this.stills.delete(key);
+    const rec = job.rec;
+    let P = null;
+    try { P = rec.dv_kmh?.length > 1 ? crashPhysics(rec) : null; } catch { P = null; }
+    // which test it was (the scene only, no number): the barrier test is the one that swerves
+    // before the impact, or that locks the record; the car-to-car test brakes straight. Both
+    // phases of one crash share a still, so it must not depend on the phase.
+    const steer = (rec.pre?.steering_deg || []).reduce((m, x) => Math.max(m, Math.abs(x || 0)), 0);
+    const kind = rec.locked || rec.airbag || steer > 5 ? 'barrier' : 'car';
+    const psi = kind === 'barrier' ? this.swerve.psi : 0;
+    const d = new THREE.Vector3(Math.sin(psi), 0, Math.cos(psi)), n = new THREE.Vector3(Math.cos(psi), 0, -Math.sin(psi));
+    const travel = P?.v ? at(P.s, Math.min(250, P.end)) : 0;
+    const car0 = new THREE.Vector3(kind === 'barrier' ? this.swerve.x : 0, 0, 0).addScaledVector(d, -travel);
+    const O = car0.clone().addScaledVector(d, CAR.front);
+    const keep = { after: this.after, xLat: this.xLat, psi: this.psi, pitch: this.pitch, roll: this.roll, crumple: this.crumple, obstacle: this.obstacle, shards: this.shards.root.visible };
+    let c = null;
+    try {
+      this.after = { O, d, n, car0, psi, kind, P: P?.v ? P : null, belt: true, fixedF: P?.v ? 0 : 0.75, rec };
+      this.pitch = 0; this.roll = 0;
+      this.simulate(0, now);
+      this.shards.root.visible = false;
+      // the hero shot of the amber moment, at its end
+      const cam = this.stillCam ||= new THREE.PerspectiveCamera(30, 4 / 3, 0.1, 320);
+      cam.layers.enableAll();
+      cam.position.copy(O).addScaledVector(n, 5.6).addScaledVector(d, 3.2).add(new THREE.Vector3(0, 1.35, 0));
+      cam.up.copy(UP);
+      cam.lookAt(O.clone().addScaledVector(d, -0.6).addScaledVector(n, 0.2).add(new THREE.Vector3(0, 0.45, 0)));
+      cam.fov = 40;
+      c = this.stage.renderStill(cam);
+    } catch (e) { console.warn('3D hall: still failed, using the 2D one.', e); }
+    Object.assign(this, { after: keep.after, xLat: keep.xLat, psi: keep.psi, pitch: keep.pitch, roll: keep.roll, crumple: keep.crumple });
+    this.shards.root.visible = keep.shards;
+    if (!c) c = renderStillFrame(rec);
+    for (const cb of job.cbs) cb(c);
+  }
+
   /* ---------------- frame loop ---------------- */
   frame(now) {
     if (!this.mode3d) return super.frame(now);
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     requestAnimationFrame((t) => this.frame(t));
-    if (document.hidden || (!this.visible && !this.seq)) { this.fps.t0 = now; this.fps.n = 0; return; }
+    if (document.hidden || (!this.visible && !this.seq)) {
+      // scrolled away: the shelf below may still want its stills
+      if (!document.hidden && !this.seq && this.stills?.size && !this.pendingAfter && !this.pendingRetry) { this.layout(); this.renderStillJob(now); }
+      this.fps.t0 = now; this.fps.n = 0; return;
+    }
     this.live(dt);
     try { this.render3d(now, dt); } catch (e) { console.error(e); }
     this.measure(now);
@@ -288,6 +350,8 @@ export class Hall3D extends Hall {
     const resin = s && ['flood', 'crystal', 'etch', 'hold', 'predrop'].includes(s.phase);
     if (s && (s.phase === 'impact' || s.phase === 'wait')) this.advanceImpact3d(now, s);
     if (resin) { this.renderResin(now, dt, s); return; }
+    // a shelf still first (never during a test sequence or while the aftermath is rebuilt)
+    if (this.stills?.size && !s && !this.pendingAfter && !this.pendingRetry) this.renderStillJob(now);
     this.simulate(dt, now);
     this.direct(dt, now);
     this.stage.lens.uniforms.uTime.value = now / 1000;
@@ -421,7 +485,12 @@ export class Hall3D extends Hall {
     this.marks.update(crashFrame ? this.sRoad : this.sRoad);
     st.setDistance(this.sRoad);
     st.focusShadow(carPos.clone(), carPsi);
-    st.floorRefl.uBlurX.value = rm || crashFrame ? 0 : clamp(this.v / 3.6 / 60 / st.floorTile * 1.4, 0, 0.05);
+    // the shutter (1/30 s) on the tracking shots: the hall smears by the distance driven while
+    // it is open, 0.8 m at 90 km/h (a camera effect, not data). A camera standing in the hall
+    // (the approach) sees the hall sharp.
+    const smear = rm || crashFrame || this.shot !== 'track' ? 0 : clamp(this.v / 3.6 / 30, 0, 1.1);
+    st.smear.value = smear;
+    st.floorRefl.uBlurX.value = smear / st.floorTile;
   }
 
   /** Where the scripted obstacle is (road frame, car at the origin). null when none. */
@@ -473,11 +542,15 @@ export class Hall3D extends Hall {
       const O = sq.O, dd = sq.d, nn = sq.n;
       if (s && s.phase !== 'drop') {
         // the high-speed camera: square to the impact, low, long lens; a slow push during the replay
+        // desktop: the instrument card stands over the right quarter of the picture, so the
+        // frame is wider and the impact sits left of centre (the car's tail clears the card)
+        const wide = this.stage.w >= 760;
         const push = rm ? 0 : clamp((s.ms || 0) / 250, 0, 1) * 0.6;
-        const dist = 8.2 - push;
-        pos = O.clone().addScaledVector(dd, -1.0).addScaledVector(nn, dist).add(new THREE.Vector3(0, 1.05, 0));
-        tgt = O.clone().addScaledVector(dd, -0.8).add(new THREE.Vector3(0, 0.5, 0));
-        fov = fovFor(8.4, dist);
+        const dist = (wide ? 9.4 : 8.2) - push;
+        const aim = wide ? -2.0 : -0.8;
+        pos = O.clone().addScaledVector(dd, aim - 0.2).addScaledVector(nn, dist).add(new THREE.Vector3(0, 1.05, 0));
+        tgt = O.clone().addScaledVector(dd, aim).add(new THREE.Vector3(0, 0.5, 0));
+        fov = fovFor(wide ? 10.6 : 8.4, dist);
         if (this.shot !== 'side') cut = true;
         this.shot = 'side';
       } else {
@@ -556,14 +629,16 @@ export class Hall3D extends Hall {
     cam.up.copy(UP);
     cam.lookAt(this.camState.tgt);
     cam.fov = this.camState.fov;
-    this.lensShift(this.shot === 'side' ? 0.1 : 0.15);
+    // shift the lens: up so the subject clears the cards at the bottom, and on the live
+    // shots a little right, so the car sits in the left two-thirds, clear of the instrument card
+    this.lensShift(this.shot === 'side' ? 0.1 : 0.15, this.shot === 'side' || this.shot === 'after' ? 0 : 0.1);
   }
 
-  /** Shift the lens up (as a view camera does) so the subject clears the instruments at the bottom. */
-  lensShift(k) {
+  /** Shift the lens (as a view camera does): up by ky of the height, the subject left by kx of the width. */
+  lensShift(ky, kx = 0) {
     const cam = this.stage.camera, W = this.stage.w, H = this.stage.h;
     if (W < 760) cam.clearViewOffset();
-    else cam.setViewOffset(W, H, 0, H * k, W, H);
+    else cam.setViewOffset(W, H, W * kx, H * ky, W, H);
     cam.updateProjectionMatrix();
   }
 

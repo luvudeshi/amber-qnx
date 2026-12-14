@@ -21,6 +21,11 @@ export function crashFor(records, seq) {
 const thumbs = new Map();                     // crash key -> 4:3 canvas of the frozen frame
 const tkey = (rec) => `${rec.seq}-${rec.time_zero_ms}`;  // the same for both phases of one crash
 
+/* The 3D hall can draw a record's still itself (the same car and hall as its live crashes):
+ * fn(rec, deliver) returns true if it will call deliver(canvas) later. */
+let stillRenderer = null;
+export function setStillRenderer(fn) { stillRenderer = fn; }
+
 export function keepThumb(rec, canvas) {
   thumbs.set(tkey(rec), canvas);
   try { sessionStorage.setItem(`amber-frame-${tkey(rec)}`, canvas.toDataURL('image/jpeg', 0.82)); } catch {}
@@ -42,6 +47,7 @@ function thumbFor(rec, done) {
     return null;
   }
   if (!rec.pre || !rec.pre.n || isErased(rec)) return null;
+  if (stillRenderer && stillRenderer(rec, (c) => { if (c && !thumbs.has(tkey(rec))) keepThumb(rec, c); done(); })) return null;
   const c = renderStillFrame(rec);
   thumbs.set(tkey(rec), c);
   return c;

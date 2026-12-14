@@ -26,6 +26,8 @@ const DEFORM_GLSL = `
 uniform float uCrushF; uniform float uCrushR; uniform float uSeed; uniform float uWheelShift; uniform float uWheelShiftR;
 uniform mat4 uCarInv; uniform mat4 uCarMat;
 varying float vCrushK;
+varying float vCrease;
+float amberCreaseV = 0.0;
 float amberTri(float x) { return 1.0 - 4.0 * abs(fract(x) - 0.5); }
 vec3 amberCrush(vec3 p, out float k) {
   k = 0.0;
@@ -50,6 +52,7 @@ vec3 amberCrush(vec3 p, out float k) {
     float wave = amberTri((z0 - zs) / 0.16 + 0.3 * sin(p.x * 3.3 + uSeed)) * 0.65 + 0.35;
     vec3 nrm = normalize(vec3(p.x, (p.y - 0.42) * 1.6, 0.0) + vec3(0.0, 0.0001, 0.0));
     p += nrm * amp * wave;
+    amberCreaseV = max(amberCreaseV, (1.0 - smoothstep(-0.3, 0.45, wave)) * smoothstep(0.12, 0.55, u) * (1.0 - arch));
     // the hood buckles up into a ridge across the car, peaking mid-zone
     float top = smoothstep(0.6, 0.78, p.y) * (1.0 - smoothstep(0.5, 0.85, abs(p.x)));
     float ridge = 1.0 - abs(2.0 * smoothstep(0.08, 0.92, u) - 1.0);
@@ -79,6 +82,7 @@ vec3 amberCrush(vec3 p, out float k) {
     float wave = amberTri((zr - z0) / 0.15 + 0.3 * sin(p.x * 2.7 + uSeed)) * 0.65 + 0.35;
     vec3 nrm = normalize(vec3(p.x, (p.y - 0.5) * 1.6, 0.0) + vec3(0.0, 0.0001, 0.0));
     p += nrm * c * 0.1 * smoothstep(0.12, 0.55, u) * wave * (1.0 - arch);
+    amberCreaseV = max(amberCreaseV, (1.0 - smoothstep(-0.3, 0.45, wave)) * smoothstep(0.12, 0.55, u) * (1.0 - arch));
     p.y += c * 0.16 * sin(u * 3.14159) * smoothstep(0.55, 0.85, p.y);
     p.x *= 1.0 + 0.04 * c * u;
 #else
@@ -103,18 +107,31 @@ export function crushable(mat, U, role = 'outer') {
           float k;
           vec3 pd = amberCrush(pc, k);
           vCrushK = k;
+          vCrease = amberCreaseV * k;
           transformed += inverse(mat3(l2c)) * (pd - pc);
         }`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vCrushK;')
+      .replace('#include <common>', '#include <common>\nvarying float vCrushK; varying float vCrease;')
       .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
         if (vCrushK > 0.001) {
+          // folded steel: a little of the facet normal (the folds), dark in the creases
+          // (occlusion), and paint that has lost its gloss where it buckled
           vec3 fn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
-          normal = normalize(mix(normal, fn, vCrushK * 0.7));
+          normal = normalize(mix(normal, fn, vCrushK * 0.35));
           #ifdef USE_CLEARCOAT
-            clearcoatNormal = normalize(mix(clearcoatNormal, fn, vCrushK * 0.7));
+            clearcoatNormal = normalize(mix(clearcoatNormal, fn, vCrushK * 0.3));
           #endif
-        }`);
+          diffuseColor.rgb *= 1.0 - 0.75 * clamp(vCrease, 0.0, 1.0) - 0.15 * vCrushK;
+          roughnessFactor = mix(roughnessFactor, 0.62, 0.6 * vCrushK);
+        }`)
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+        #ifdef USE_CLEARCOAT
+          material.clearcoat *= 1.0 - 0.7 * vCrushK;
+          material.clearcoatRoughness = max(material.clearcoatRoughness, 0.3 * vCrushK);
+        #endif`)
+      // the key light's pin-point highlight in the clearcoat stays under the bloom threshold
+      // (no star sprites on the roof); lamps keep their glow
+      .replace('#include <opaque_fragment>', 'outgoingLight = min(outgoingLight, vec3(3.0) + totalEmissiveRadiance);\n#include <opaque_fragment>');
   };
   mat.customProgramCacheKey = () => 'amber-crush-' + role;
   mat.needsUpdate = true;
@@ -201,7 +218,7 @@ export class CarRig {
       const side = Math.sign(bb.getCenter(new THREE.Vector3()).x) || 1;
       const outer = side > 0 ? bb.max.x : bb.min.x;
       const disc = new THREE.Mesh(new THREE.CircleGeometry(0.29, 40), this.blurMat);
-      disc.position.set(outer - w.pivot.position.x - side * 0.035, 0, 0);
+      disc.position.set(outer - w.pivot.position.x - side * 0.006, 0, 0);
       disc.rotation.y = side * Math.PI / 2;
       disc.visible = false;
       disc.layers.set(LAYER_NO_REFLECT);
