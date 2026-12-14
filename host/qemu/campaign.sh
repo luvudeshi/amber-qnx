@@ -26,9 +26,10 @@
 #   2. Read the newest committed seq on /data/edr over ssh (the pre-run state).
 #   3. Start host/qemu/plug-pull.sh in the background (it waits for
 #      CRASH_START, waits 0..400 ms, kill -9s QEMU), then start the scenario.
-#      The scenario goes straight to vehicle-sim on telemetry port 5555. If
-#      another client holds that port (vehicle-sim serves one client at a
-#      time; the dashboard keeps it), it goes through the dashboard's
+#      The scenario goes straight to vehicle-sim on telemetry port 5555
+#      (it serves up to four clients, so a dashboard can stay connected). If
+#      that fails (all four slots taken, or an older vehicle-sim that served
+#      one client at a time), it goes through the dashboard's
 #      POST /api/scenario instead, which forwards it over the same port
 #      (AMBER_DASH, default http://127.0.0.1:8563; empty disables).
 #   4. Boot again (host/qemu/run.sh). Keep the console of the cut and of the

@@ -24,8 +24,8 @@
  *   AMBER_SECURITY_CMD="cmd"  shell command printing decoy log lines
  *                            (default: slog2info on the QEMU target, only when
  *                            AMBER_VERIFY is not set)
- *   AMBER_SCORECARD=dir      plug-pull campaign to show (default: newest
- *                            build/plug-pull/<stamp>/ with verdicts.txt, else
+ *   AMBER_SCORECARD=dir      plug-pull campaign to show (default: the
+ *                            build/plug-pull/<name>/ whose verdicts.txt changed last, else
  *                            newest docs/evidence/plug-pull-<N>/)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -190,8 +190,10 @@ function campaignDirs(parent, test) {
 }
 function findCampaign() {
   if (SCORECARD_DIR) return { dir: path.resolve(SCORECARD_DIR), source: 'AMBER_SCORECARD' };
-  // UTC stamps sort by name; the newest stamp wins
-  const built = campaignDirs(path.join(REPO, 'build', 'plug-pull'), () => true).sort((a, b) => b.name.localeCompare(a.name));
+  // the campaign whose verdicts.txt changed last wins (a running one included);
+  // folder names are not reliable (campaign.sh --out can name them anything)
+  const built = campaignDirs(path.join(REPO, 'build', 'plug-pull'), () => true)
+    .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
   if (built.length) return { dir: built[0].dir, source: 'build' };
   const kept = campaignDirs(path.join(REPO, 'docs', 'evidence'), (n) => /^plug-pull-/.test(n))
     .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name, 'en', { numeric: true }));
@@ -333,5 +335,5 @@ server.listen(HTTP_PORT, '127.0.0.1', () => {
   console.log(`Amber dashboard: http://127.0.0.1:${HTTP_PORT}/`);
   console.log(`records via: ${VERIFY}`);
   console.log(`tamper log via: ${SECURITY_CMD || (SECURITY_ON_TARGET ? 'slog2info on the target' : 'none (local records)')}`);
-  console.log(`power-cut scorecard: ${SCORECARD_DIR || 'newest build/plug-pull/*/ or docs/evidence/plug-pull-*/'}`);
+  console.log(`power-cut scorecard: ${SCORECARD_DIR || 'newest build/plug-pull/<name>/ or docs/evidence/plug-pull-*/'}`);
 });

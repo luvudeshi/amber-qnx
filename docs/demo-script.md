@@ -53,7 +53,7 @@ Between shots 3 and 4 (about 8 seconds): send `hard-brake` from the cue sheet. "
 
 | Problem | Fix |
 |---|---|
-| The light at the top right is grey or says it is not connected | vehicle-sim on the target restarts by itself (SLM). Wait a few seconds. If it stays grey, check `host/demo.sh`. vehicle-sim serves one client at a time, so close other dashboards or `nc` sessions on port 5555. |
+| The light at the top right is grey or says it is not connected | vehicle-sim on the target restarts by itself (SLM). Wait a few seconds. If it stays grey, check `host/demo.sh`. vehicle-sim serves up to four clients at once, so close stray dashboards or `nc` sessions on port 5555 if more are open. |
 | A scenario button does nothing | The dashboard answers "not connected" (HTTP 503) when it has no telemetry link. Fix the link first, then send the scenario again from the cue sheet. |
 | The crash plays but no record lands on the shelf | Press "Check records again". If the record is still missing, run `host/qemu/target.sh ssh 'ls /data/edr'` off camera. Re-take the shot after one more crash. |
 | The note says "after the 100 ms deadline" | Re-take the shot and keep the take honest. Don't edit the verdict. Check that nothing else heavy runs on the host during the take. |
