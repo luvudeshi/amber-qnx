@@ -1,8 +1,17 @@
 # Amber: a crash recorder that survives the crash
 
-Amber is an automotive **event data recorder** (EDR), the car's black box, built on **QNX 8.0**. When a car crashes, the recorder has a fraction of a second to save the last 20 seconds of driving before the power, the wiring or the ECU itself is gone, and afterwards that record is evidence: in court, for insurers and for safety investigators. Amber seals the pre-crash data within a 100 ms deadline, writes it so that a power cut at any instant leaves a complete record or none at all (never a corrupt one), chains and signs every record so tampering shows, keeps a compromised app on the same ECU from touching it, and lets a local AI model explain the crash in plain English with every sentence tied to the recorded data. It records the core data elements of US 49 CFR Part 563 as amended in December 2024; [docs/part563-mapping.md](docs/part563-mapping.md) lists which ones are covered and which are not.
+Amber is an automotive **event data recorder** (EDR), the car's black box, built on **QNX 8.0**. When a car crashes it has a fraction of a second to save the last 20 seconds of driving before the power goes, and that record must hold up later as evidence.
+
+Amber seals the pre-crash data within a 100 ms deadline and writes it so that a power cut leaves a complete record or none, never a corrupt one. Every record is chained and signed, a compromised app on the same ECU can't touch it, and a local AI model explains the crash in plain English with every sentence tied to the recorded data. It records the core data elements of US 49 CFR Part 563 as amended in December 2024; [docs/part563-mapping.md](docs/part563-mapping.md) lists which ones are covered and which are not.
 
 Built for the QNX Global Hackathon (Automotive & Mobility).
+
+## Why QNX
+
+- **`SCHED_FIFO` 63 and a timer pulse:** the recorder preempts a CPU-burning app pinned to its own core; in our tests it never fell behind (`samples_overrun` stayed 0).
+- **A custom secpol class `edr` checked in a resource manager:** the kernel, not the client, tells `/dev/edr` who is asking, so a compromised app can't pass itself off as the investigator.
+- **The Power-Safe filesystem (fs-qnx6) with `fsync` and atomic `rename`:** a record is all there or not there after a power cut.
+- **SLM:** an ordered start with a boot check first, restarts, and its own user, secpol type and CPU mask for every component.
 
 ## What you will see
 
@@ -24,10 +33,19 @@ All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read
 - **On time.** The pre-crash record (`event_N_pre.edr`) is sealed and committed within `EDR_PHASE1_DEADLINE_MS` = 100 ms of the trigger, by a `SCHED_FIFO` 63, memory-locked recorder woken by a QNX timer pulse every 10 ms. Each commit is counted as on time or late.
 - **Power-cut safe.** Write to `.tmp`, `fsync`, atomic `rename`, `fsync` the directory, on the QNX Power-Safe filesystem, on a raw evidence disk of its own mounted `sync=mandatory,icheck=enable`. After a power cut each event is cleanly absent, phase-1 intact or full intact, and the boot check proves which. See [docs/power-safety.md](docs/power-safety.md).
 - **Two phases.** If power lasts through the 250 ms crash pulse, a second file (`event_N_full.edr`) adds the whole delta-V curve on the same hash chain.
-- **Tamper-evident.** BLAKE2b hash chain over every file, EdDSA signature per file, recorder key pinned by every verifier. Deleting, editing or re-signing a record is detected.
+- **Tamper-evident.** BLAKE2b hash chain over every file, EdDSA signature per file, recorder key pinned by every verifier. Editing a record, re-signing it with another key, or deleting any record but the newest is detected.
 - **Protected.** Separate users and modes for every component, a custom secpol class `edr { read export erase }` enforced by the `/dev/edr` resource manager, and a decoy infotainment app that keeps trying and keeps being denied. See [docs/security.md](docs/security.md).
 - **Locked when it matters.** An event at or above 25 km/h delta-V (the simulated airbag threshold) is locked; locked records can never be erased, and an approved erase of an unlocked one leaves a tombstone so the chain still verifies.
 - **Explained, not invented.** The AI reader refuses unverified records and drops any sentence whose numbers or claims are not in its cited facts. See [docs/ai-reader.md](docs/ai-reader.md).
+
+## Limitations
+
+- **Open-mode security policy.** The image runs secpol in open mode with every Amber type restricted; platform and login types are unrestricted, and POSIX groups on `/dev/edr` are the second gate. See [docs/security.md](docs/security.md#known-limitations).
+- **Root and physical access are out of scope.** Root can edit the policy, the store and the key, and the signing key is created on the target, not provisioned in the IFS, so anyone with uid `edr`, root or the disk can re-sign the chain. See [docs/security.md](docs/security.md#known-limitations).
+- **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, looks exactly like a power cut. See [docs/security.md](docs/security.md#hash-chain-signatures-and-key-pinning).
+- **No cut inside the phase-1 commit on the target.** In all 90 power cuts the phase-1 record was already on disk; the cleanly-absent case is covered by host tests only. See [docs/power-safety.md](docs/power-safety.md#results).
+- **A power cut is QEMU's `kill -9`.** It is a clean loss of power with a drive that has no write cache, not a brown-out, a torn sector or a disk that lies about flushing. See [docs/power-safety.md](docs/power-safety.md#limits).
+- **x86_64 under QEMU only, simulated car.** No aarch64 image and no real hardware; every vehicle signal comes from the simulator. See [image/README.md](image/README.md#known-limitations) and [docs/part563-mapping.md](docs/part563-mapping.md).
 
 ## Architecture
 
@@ -63,13 +81,14 @@ Without QNX, on macOS or Linux (needs a C compiler and Node 18 or later):
 
 ```bash
 host/dev.sh                      # builds the host programs, starts the simulator, recorder and dashboard
-open http://127.0.0.1:8563/      # press "Frontal crash" in the test programme
+                                 # then browse to http://127.0.0.1:8563/ and press "Frontal crash" in the test programme
 ```
 
 On the QNX 8.0 target, once the [prerequisites](#prerequisites) are in place:
 
 ```bash
 docker/container.sh                     # build and start the x86_64 build container
+docker/qnx-setup.sh                     # one time, if SDP 8.0 is not in ~/qnx800 yet
 image/build-image.sh                    # build Amber for x86_64 and the QEMU image in build/vm
 host/qemu/provision-edr-disk.sh build/vm   # one time: create and format the evidence disk; leaves the VM booted
 node host/server.mjs                    # dashboard at http://127.0.0.1:8563/
@@ -143,7 +162,7 @@ QEMU forwards `127.0.0.1:2222` to the target's ssh and `127.0.0.1:5555` to the s
 node host/server.mjs             # http://127.0.0.1:8563/
 ```
 
-By default it connects to the target's telemetry on `127.0.0.1:5555`, reads records with `edr-verify -j` over ssh and reads the decoy's attempts with `slog2info`. Environment: `AMBER_HTTP` (port, default 8563), `AMBER_TEL` (telemetry `host:port`), `AMBER_VERIFY` (command printing `edr-verify -j` JSON), `AMBER_SECURITY_CMD` (command printing decoy log lines). Start a crash from the test programme, or with `curl -X POST http://127.0.0.1:8563/api/scenario -d '{"name":"frontal"}'`. Scenarios: `idle`, `highway`, `hard-brake`, `rear-end`, `frontal`, `pothole` (the hard brake and the pothole must not trigger).
+By default it connects to the target's telemetry on `127.0.0.1:5555`, reads records with `edr-verify -j` over ssh and reads the decoy's attempts with `slog2info`. Environment: `AMBER_HTTP` (port, default 8563), `AMBER_TEL` (telemetry `host:port`), `AMBER_VERIFY` (command printing `edr-verify -j` JSON), `AMBER_SECURITY_CMD` (command printing decoy log lines), `AMBER_SCORECARD` (the plug-pull campaign folder to show). Start a crash from the test programme, or with `curl -X POST http://127.0.0.1:8563/api/scenario -d '{"name":"frontal"}'`. Scenarios: `idle`, `highway`, `hard-brake`, `rear-end`, `frontal`, `pothole` (the hard brake and the pothole must not trigger).
 
 ### 6. AI reader
 
@@ -160,6 +179,7 @@ The dashboard runs the same reader when you press "Reconstruct with AI". Options
 make HOST=1 test                          # ring buffer, trigger, record, store, end-to-end pipeline
 node host/edr-reader/test-citations.mjs   # the AI reader's citation checker
 node host/dashboard/js/test-records.mjs   # dashboard record parsing
+node host/dashboard/js/test-scorecard.mjs # dashboard power-cut scorecard
 host/qemu/test-plug-pull.sh               # plug-pull harness, dry run
 python3 host/plug-pull/test_score.py      # plug-pull scoring
 ```
@@ -187,7 +207,7 @@ Run a whole campaign on the VM (fresh evidence disk, 50 cuts, results in `build/
 host/qemu/campaign.sh -n 50 --provision     # --provision deletes every record on the evidence disk
 ```
 
-Results on the raw `sync=mandatory` disk, 90 power cuts in three campaigns: 0 corrupt, 0 absent, 22 pre-only, 68 full, 0 phase-1 commits late. The newest campaign (20 runs, with the recorder that syncs `commit.log`) logged a phase-1 verdict for every run, all on time. The scorecards are in [docs/evidence/](docs/evidence/): [plug-pull-20-synced-log](docs/evidence/plug-pull-20-synced-log/), [plug-pull-50](docs/evidence/plug-pull-50/) and [plug-pull-20](docs/evidence/plug-pull-20/). The dashboard's "Power-cut test" panel shows the newest campaign in `build/plug-pull/`, or else the newest one in `docs/evidence/`.
+Results on the raw `sync=mandatory` disk, 90 power cuts in three campaigns: 0 corrupt, 0 absent, 22 pre-only, 68 full, 0 phase-1 commits late. The newest campaign (20 runs, with the recorder that syncs `commit.log`) logged a phase-1 verdict for every run, all on time. No cut landed inside a phase-1 commit; the cleanly-absent branch is covered by host tests. The scorecards are in [docs/evidence/](docs/evidence/): [plug-pull-20-synced-log](docs/evidence/plug-pull-20-synced-log/), [plug-pull-50](docs/evidence/plug-pull-50/) and [plug-pull-20](docs/evidence/plug-pull-20/). The dashboard's "Power-cut test" panel shows the newest campaign in `build/plug-pull/`, or else the newest one in `docs/evidence/`.
 
 ## Repository layout
 
@@ -214,7 +234,7 @@ Results on the raw `sync=mandatory` disk, 90 power cuts in three campaigns: 0 co
 - [docs/part563-mapping.md](docs/part563-mapping.md): Part 563 data elements and where Amber keeps them
 - [docs/ai-reader.md](docs/ai-reader.md): the cited AI reconstruction
 - [image/README.md](image/README.md): the target image, boot order, known limitations
-- [PLAN.md](PLAN.md): remaining scope
+- [PLAN.md](PLAN.md): the team's plan from before the work (historical: some numbers differ, and the documents above are current)
 
 ## Licence
 

@@ -2,12 +2,14 @@
 
 US 49 CFR Part 563 sets out what an event data recorder in a light vehicle must record when it records anything, and how. The December 2024 amendment lengthens the pre-crash window of the timed elements (speed, accelerator, brake and the others) to 20 s and raises their sample rate to 10 Hz.
 
-This page maps each element to where Amber keeps it, and says plainly what is missing or simplified. Every value comes from the simulated car ([`src/common/scenario.c`](../src/common/scenario.c)). What Amber does for real is record those signals, seal them and keep them safe.
+This page maps each element to where Amber keeps it, and says plainly what is missing or simplified. Every value comes from the simulated car ([`src/common/scenario.c`](../src/common/scenario.c)). Starting a scenario sets the car's speed at once (for example from 0 or 100 km/h straight to 90 km/h for the frontal crash), so a record whose 20 s window reaches back before the scenario started shows a step in speed that no real car could make. What Amber does for real is record those signals, seal them and keep them safe.
 
 The record layout is [`edr_record_t`](../src/common/edr_record.h) (fixed size, 19,916 bytes). Each sample is an [`edr_sample_t`](../src/common/edr_types.h) of 28 bytes. A record holds two pre-crash windows:
 
 - `pre[]`: the last 5 s at 100 Hz (500 samples), Amber's own addition at the full bus rate,
 - `pre10[]`: the last 20 s at 10 Hz (200 samples), the 2024 window.
+
+Both windows are copied at the trigger, which comes up to 150 ms after time zero (time zero is the first sample of the 150 ms trigger window). So they end up to 0.15 s after time zero and start the same amount short of -20 s and -5 s: for a frontal crash, `pre10[]` covers about -19.8 s to +0.14 s and `pre[]` about -4.85 s to +0.14 s. The oldest samples of the Part 563 window are not held. That is why the timed elements below are marked Partial.
 
 Both windows store every field of the sample. `edr-verify -j` prints all fields of `pre` but only `t_ms`, `speed_kmh` and `brake_on` of `pre10`; the binary record has the rest.
 
@@ -30,9 +32,9 @@ Legend: **Recorded** means the element is in the sealed record. **Partial** mean
 | Delta-V, longitudinal | 0 to 250 ms, every 10 ms | `dv_kmh[26]`, cumulative delta-V at 0, 10, ... 250 ms after time zero, integrated from `accel_long_g`. Phase 1 holds the points known at the trigger (up to 15); phase 2 holds all 26. `n_dv` says how many are valid. | Recorded |
 | Maximum delta-V, longitudinal | 0 to 300 ms | `max_dv_kmh` (signed), but over the 0 to 250 ms points only | Partial |
 | Time, maximum delta-V | 0 to 300 ms | `max_dv_time_ms`, over 0 to 250 ms | Partial |
-| Speed, vehicle indicated | -20 to 0 s, 10 Hz | `pre10[].speed_kmh`; also `pre[].speed_kmh` at 100 Hz for the last 5 s | Recorded |
-| Engine throttle or accelerator pedal, % full | -20 to 0 s, 10 Hz | `throttle_pct` in every sample of `pre10[]` and `pre[]` | Recorded |
-| Service brake, on/off | -20 to 0 s, 10 Hz | `brake_on` in every sample | Recorded |
+| Speed, vehicle indicated | -20 to 0 s, 10 Hz | `pre10[].speed_kmh`; also `pre[].speed_kmh` at 100 Hz for the last 5 s. The window ends at the trigger (see below) | Partial |
+| Engine throttle or accelerator pedal, % full | -20 to 0 s, 10 Hz | `throttle_pct` in every sample of `pre10[]` and `pre[]`. The window ends at the trigger | Partial |
+| Service brake, on/off | -20 to 0 s, 10 Hz | `brake_on` in every sample. The window ends at the trigger | Partial |
 | Ignition cycle, crash | At -1.0 s | `ignition_cycle` in the header. Counted once per boot (`/data/edr/ignition`), not per recorder restart. | Recorded |
 | Ignition cycle, download | At download | Not stored. A reader could add it at download time; none does. | Not recorded |
 | Safety belt status, driver | At -1.0 s | `belt_driver` in every sample (fixed per scenario: unbuckled in `rear-end`) | Recorded |

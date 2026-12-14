@@ -61,7 +61,7 @@ node host/edr-reader/reader.mjs \
   --verify-cmd "host/qemu/target.sh ssh /data/bin/edr-verify -d /data/edr -j" --seq 1 --out report.md
 ```
 
-From the dashboard: open a record on the shelf and the investigation sheet asks the server for `GET /api/report?seq=N`, which runs the same reader with the server's records command.
+From the dashboard: open a record on the shelf, press "Reconstruct with AI", and the investigation sheet asks the server for `GET /api/report?seq=N`, which runs the same reader with the server's records command.
 
 | Option | Default |
 |---|---|

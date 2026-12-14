@@ -68,7 +68,8 @@ ability network/jailroot allow { root nonroot };
 allow { amber_svc infot_t investigator_t edrmaint_t } { slogger2_t devb_t devc_con_t devc_pty_t pipe_t }:channel connect;
 # Private timer/pulse channels (the recorder's 10 ms ticker).
 allow { sim_t edr_t } self:channel connect;
-# The recorder draws its per-ignition signing key from /dev/random.
+# The recorder creates its signing key seed from /dev/urandom on first start
+# (random_t channel) and keeps it in /data/edr/.key across boots.
 allow edr_t random_t:channel connect;
 
 # vehicle-sim serves telemetry over TCP.

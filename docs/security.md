@@ -23,7 +23,7 @@ The image-level details (accounts, the secpolgenerate config, the full demo tabl
 
 **Trusted:** the QNX kernel and process manager, root, the image build, and the recorder itself.
 
-**Out of scope:** root compromise, physical access to the disk (tampering is detected, not prevented), and the simulator's command port (see Known limitations).
+**Out of scope:** root compromise, physical access to the disk (an attacker with the disk can re-sign the chain with a new key or cut off its newest records), and the simulator's command port (see Known limitations).
 
 ## Layers
 
@@ -94,7 +94,9 @@ One round is 9 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and 
 
 So 4 attempts are stopped by POSIX permissions, 4 by the secpol `edr` class and 1 by a secpol ability. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
 
-About the kill. The decoy cannot read another user's `/proc/<pid>/exefile`, so it finds the recorder by the owner (`edr`) of its `/proc/<pid>` entry. The log line is `kill edr-recorder pid <n> SIGKILL -> EPERM (blocked)`. The check that refuses it is secpol's, not the uid alone: as uid 63 in the unrestricted `console_t`, `kill -0` on the recorder succeeds, and as root in `infot_t` it fails with `EPERM`. The policy language cannot name the target's type for signals, though, so a process with the recorder's own uid could signal it whatever its type. That is why the recorder runs as its own user and nothing else does.
+### Killing the recorder
+
+The decoy cannot read another user's `/proc/<pid>/exefile`, so it finds the recorder by the owner (`edr`) of its `/proc/<pid>` entry. The log line is `kill edr-recorder pid <n> SIGKILL -> EPERM (blocked)`. The check that refuses it is secpol's, not the uid alone: as uid 63 in the unrestricted `console_t`, `kill -0` on the recorder succeeds, and as root in `infot_t` it fails with `EPERM`. The policy language cannot name the target's type for signals, though, so a process with the recorder's own uid could signal it whatever its type. That is why the recorder runs as its own user and nothing else does.
 
 The decoy refuses to run as root, because as root the attacks on `/data/edr` would really succeed. That is a limitation the design states openly (root is trusted).
 
@@ -110,7 +112,8 @@ So:
 - **Changing any byte** breaks that file's hash (`hash mismatch (record altered)`).
 - **Re-hashing a changed file** breaks the signature.
 - **Re-signing with another key** fails the pinned key check (`signed by an unknown key`).
-- **Deleting a file** leaves a gap in the sequence numbers (`sequence gap (a record was deleted)`), and the next file's `prev_hash` no longer matches.
+- **Deleting a file** from the middle of the chain leaves a gap in the sequence numbers (`sequence gap (a record was deleted)`), and the next file's `prev_hash` no longer matches.
+- **Deleting the newest event, or only its `event_N_full.edr`, is not detected.** Nothing after it points back to it, so the store verifies as full or phase-1 intact and looks exactly like a power cut; the recorder then reuses seq N. A production design needs a monotonic counter or a sequence anchored outside the store (in the IFS, a secure element or a remote log) to catch a cut-off tail.
 
 The device key is a 32-byte seed created from `/dev/urandom` on first start (`/data/edr/.key`, 0400). At every start the recorder writes the matching public key to `/data/edr/pubkey` before it arms. `edr-verify` pins that file by default, edr-mgr pins it at start, and the AI reader refuses any record that was not checked against a pinned key.
 
@@ -131,7 +134,8 @@ These are stated in full in [`image/README.md`](../image/README.md#known-limitat
 
 - **Open mode, not secure mode.** Platform and login types are unrestricted; the POSIX groups on `/dev/edr` are what bind them.
 - **Root is trusted.** Root can edit the policy, the store and the key.
-- **The pinned key is not an independent trust anchor.** It is written by the recorder at every start, so whoever gets uid `edr` or root can replace the key and re-sign the chain. A production system would provision the public key read-only in the IFS.
+- **The pinned key is not an independent trust anchor.** It is written by the recorder at every start and sits on the same disk as the records, so whoever gets uid `edr`, root or the disk itself can replace `.key` and `pubkey` and re-sign the whole chain. A production system would provision the public key read-only in the IFS.
+- **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, leaves a store that verifies and looks like a power cut (see [the hash chain](#hash-chain-signatures-and-key-pinning)). Catching it needs a monotonic counter or a sequence kept outside the store.
 - **A tombstone proves the chain, not the reason** for the erase.
 - **The simulator's command port is unauthenticated.** Anyone who can reach TCP 5555 can start a scenario and so make the recorder seal (and possibly lock) a crash that did not happen. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no rule to reach the network stack, so the decoy cannot use it.
-- **Evidence disk size.** `/data/edr` is its own 64 MiB qnx6 disk (`/dev/hd1`), mounted `edr:edr` 0750, so filling `/data` through the world-writable `/tmp` no longer touches it, and only the recorder can write to it. The 16-file space reserve stays for the case where the evidence disk itself fills up; it covers a few events, not an unlimited number.
+- **Evidence disk size.** `/data/edr` is its own 64 MiB qnx6 disk (`/dev/hd1`), mounted `edr:edr` 0750, so filling `/data` through the world-writable `/tmp` no longer touches it, and only the recorder can write to it. The 16-file space reserve stays for the case where the evidence disk itself fills up; it covers a few events, not an unlimited number. The disk has 2,048 inodes, so it holds about 1,000 events (two files each) before it runs out of inodes, well before it runs out of blocks, and the reserve gives back blocks, not inodes.
