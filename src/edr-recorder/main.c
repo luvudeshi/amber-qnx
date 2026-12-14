@@ -4,9 +4,8 @@
  * Runs at the highest priority (SCHED_FIFO 63 by default) with all memory
  * locked (mlockall), woken every 10 ms by a QNX timer pulse. Each tick it
  * drains new samples from the vehicle bus into the recorder state machine.
- * When a record completes it is sealed and committed to the Power-Safe
- * filesystem, and our own commit time is checked against the 150 ms
- * energy-reserve deadline (EDR_COMMIT_DEADLINE_MS).
+ * Phase 1 is sealed at the trigger and must hit the disk within
+ * EDR_PHASE1_DEADLINE_MS. Phase 2 is sealed only if the 250 ms pulse finishes.
  *
  * The recorder does no networking and no dynamic allocation in its loop.
  *
@@ -52,15 +51,19 @@ static uint32_t next_ignition_cycle(const char *dir)
     return v;
 }
 
-static void log_commit(const char *dir, uint32_t seq, uint32_t us, int on_time, int rc)
+static void log_commit(const char *dir, uint32_t seq, int phase, uint32_t us,
+                       int on_time, int rc)
 {
     /* best-effort human log; the durable evidence is the record itself */
     char path[512];
     snprintf(path, sizeof path, "%s/commit.log", dir);
     FILE *f = fopen(path, "a");
     if (f) {
-        fprintf(f, "seq=%u commit_us=%u deadline_ms=%u result=%s\n", seq, us,
-                EDR_COMMIT_DEADLINE_MS, rc ? "FAILED" : on_time ? "ON_TIME" : "LATE");
+        const char *result = rc ? "FAILED" : phase == EDR_PHASE_PRE
+            ? (on_time ? "ON_TIME" : "LATE") : "OK";
+        fprintf(f, "seq=%u phase=%s commit_us=%u deadline_ms=%u result=%s\n",
+                seq, phase == EDR_PHASE_PRE ? "pre" : "full", us,
+                EDR_PHASE1_DEADLINE_MS, result);
         fclose(f);
     }
 }
@@ -116,25 +119,35 @@ int main(int argc, char **argv)
         rec.st.samples_overrun += overrun;
 
         for (int i = 0; i < n; i++) {
-            if (!recorder_feed(&rec, &batch[i]))
+            int phase = recorder_feed(&rec, &batch[i]);
+            if (!phase)
                 continue;
-            /* record complete: our own deadline starts now */
+            if (phase == EDR_PHASE_PRE)
+                fprintf(stderr, "CRASH_START seq=%u\n", rec.rec.seq);
             rec.st.state = REC_STATE_COMMITTING;
             vbus_rec_store(bus, &rec.st);
-            uint64_t t0 = plat_now_ns();
+            /* Phase 1: clock started in the feed, before the ring freeze.
+             * Phase 2: only the commit call itself. */
+            uint64_t t_commit = plat_now_ns();
             int crc = recorder_commit(&rec);
-            uint32_t us = (uint32_t)((plat_now_ns() - t0) / 1000u);
-            int on_time = crc == 0 && us <= EDR_COMMIT_DEADLINE_MS * 1000u;
-            if (crc == 0) {
+            uint64_t t1 = plat_now_ns();
+            uint32_t us = phase == EDR_PHASE_PRE
+                ? (uint32_t)((t1 - rec.phase1_t0_ns) / 1000u)
+                : (uint32_t)((t1 - t_commit) / 1000u);
+            int on_time = crc == 0 && phase == EDR_PHASE_PRE &&
+                          us <= (uint32_t)EDR_PHASE1_DEADLINE_MS * 1000u;
+            if (crc == 0 && phase == EDR_PHASE_PRE) {
                 if (on_time) rec.st.commits_on_time++;
                 else         rec.st.commits_late++;
             }
             rec.st.last_commit_us = us;
-            fprintf(stderr, "edr-recorder: record %u %s, max dV %.1f km/h%s, commit %s\n",
-                    rec.rec.seq, crc ? "FAILED" : "committed", rec.rec.max_dv_kmh,
+            fprintf(stderr, "edr-recorder: record %u %s %s, max dV %.1f km/h%s, commit %s\n",
+                    rec.rec.seq, phase == EDR_PHASE_PRE ? "pre" : "full",
+                    crc ? "FAILED" : "committed", rec.rec.max_dv_kmh,
                     (rec.rec.flags & EDR_FLAG_LOCKED) ? " (locked)" : "",
-                    crc ? strerror(-crc) : on_time ? "within deadline" : "LATE");
-            log_commit(dir, rec.rec.seq, us, on_time, crc);
+                    crc ? strerror(-crc) : phase == EDR_PHASE_PRE
+                        ? (on_time ? "within deadline" : "LATE") : "ok");
+            log_commit(dir, rec.rec.seq, phase, us, on_time, crc);
         }
         rec.st.heartbeat++;
         vbus_rec_store(bus, &rec.st);

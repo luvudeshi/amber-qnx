@@ -39,23 +39,29 @@ static void print_json_record(const edr_record_t *r)
         printf("%s%.2f", i ? "," : "", r->dv_kmh[i]);
     printf("]");
 
-#define ARR(name, expr, fmt) do { \
+#define SERIES(name, nfield, expr, fmt) do { \
         printf(",\"%s\":[", name); \
-        for (uint32_t i = 0; i < r->n_pre; i++) printf("%s" fmt, i ? "," : "", expr); \
+        for (uint32_t i = 0; i < r->nfield; i++) printf("%s" fmt, i ? "," : "", expr); \
         printf("]"); } while (0)
     printf(",\"pre\":{");
     printf("\"n\":%u", r->n_pre);
-    ARR("t_ms", r->pre[i].t_ms, "%u");
-    ARR("speed_kmh", r->pre[i].speed_kmh, "%.2f");
-    ARR("accel_long_g", r->pre[i].accel_long_g, "%.3f");
-    ARR("accel_lat_g", r->pre[i].accel_lat_g, "%.3f");
-    ARR("throttle_pct", r->pre[i].throttle_pct, "%.1f");
-    ARR("steering_deg", r->pre[i].steering_deg, "%.1f");
-    ARR("brake_on", r->pre[i].brake_on, "%u");
-    ARR("belt_driver", r->pre[i].belt_driver, "%u");
-    ARR("abs_active", r->pre[i].abs_active, "%u");
+    SERIES("t_ms", n_pre, r->pre[i].t_ms, "%u");
+    SERIES("speed_kmh", n_pre, r->pre[i].speed_kmh, "%.2f");
+    SERIES("accel_long_g", n_pre, r->pre[i].accel_long_g, "%.3f");
+    SERIES("accel_lat_g", n_pre, r->pre[i].accel_lat_g, "%.3f");
+    SERIES("throttle_pct", n_pre, r->pre[i].throttle_pct, "%.1f");
+    SERIES("steering_deg", n_pre, r->pre[i].steering_deg, "%.1f");
+    SERIES("brake_on", n_pre, r->pre[i].brake_on, "%u");
+    SERIES("belt_driver", n_pre, r->pre[i].belt_driver, "%u");
+    SERIES("abs_active", n_pre, r->pre[i].abs_active, "%u");
     printf("}");
-#undef ARR
+    printf(",\"pre10\":{");
+    printf("\"n\":%u", r->n_pre10);
+    SERIES("t_ms", n_pre10, r->pre10[i].t_ms, "%u");
+    SERIES("speed_kmh", n_pre10, r->pre10[i].speed_kmh, "%.2f");
+    SERIES("brake_on", n_pre10, r->pre10[i].brake_on, "%u");
+    printf("}");
+#undef SERIES
 }
 
 static void cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *r,
@@ -64,8 +70,10 @@ static void cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *r,
     (void)ctx;
     const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
     if (json) {
-        printf("%s{\"seq\":%u,\"file\":\"%s\",\"status\":\"%s\",\"ok\":%s",
-               first ? "" : ",", seq, base, edr_status_str(st), st == EDR_OK ? "true" : "false");
+        const char *phase = (r && (r->flags & EDR_FLAG_FULL)) ? "full" : "pre";
+        printf("%s{\"seq\":%u,\"phase\":\"%s\",\"file\":\"%s\",\"status\":\"%s\",\"ok\":%s",
+               first ? "" : ",", seq, phase, base, edr_status_str(st),
+               st == EDR_OK ? "true" : "false");
         if (r)
             print_json_record(r);
         printf("}");

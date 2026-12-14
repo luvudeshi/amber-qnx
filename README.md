@@ -2,7 +2,7 @@
 
 Amber is an automotive **event data recorder (EDR)**, the car's "black box", built on **QNX 8.0**.
 
-When a crash happens, Amber saves the 5 seconds of driving data before it, plus the 250 ms after impact, as US 49 CFR Part 563 describes. It commits that record to QNX's **Power-Safe filesystem** within a 150 ms energy-reserve deadline.
+When a crash happens, Amber freezes 20 seconds of driving data at 10 Hz plus the last 5 seconds at 100 Hz (the 2024 update of US 49 CFR Part 563) and commits that pre-crash record within 100 ms. If power lasts through the 250 ms crash pulse, it commits the full record as a second file on the same hash chain.
 
 - **Power-cut safe:** cut the power at any moment and the record is either complete and verified, or cleanly absent. It is never corrupt.
 - **Tamper-evident:** records are hash-chained (BLAKE2b) and signed (EdDSA).

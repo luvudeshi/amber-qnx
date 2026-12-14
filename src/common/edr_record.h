@@ -1,8 +1,10 @@
 /*
  * Amber - EDR record format, sealing (hash chain + signature) and checking.
  *
- * Each record is a fixed-size little-endian binary blob (14,312 bytes):
- *   header | 500 pre-crash samples | 26 delta-V points | hash | signature
+ * Each record is a fixed-size little-endian binary blob:
+ *   header | 500 samples at 100 Hz | 200 samples at 10 Hz | 26 delta-V points | hash | signature
+ * Phase 1 (event_N_pre.edr) is sealed at the trigger. Phase 2 (event_N_full.edr)
+ * is the same event plus the 250 ms pulse, and its prev_hash is phase 1's hash.
  *
  *   hash = BLAKE2b-256(all bytes before `hash`)  -- includes prev_hash, so the
  *          records form a hash chain: altering or deleting any record breaks
@@ -20,10 +22,12 @@
 #include "edr_types.h"
 
 #define EDR_MAGIC        "AMBEREDR"
-#define EDR_VERSION      1u
+#define EDR_VERSION      2u
 
 #define EDR_FLAG_LOCKED  0x1u   /* may never be overwritten (airbag event) */
 #define EDR_FLAG_AIRBAG  0x2u   /* simulated frontal airbag deployment     */
+#define EDR_FLAG_PRE     0x4u   /* phase 1: pre-crash buffer at the trigger */
+#define EDR_FLAG_FULL    0x8u   /* phase 2: pre-crash buffer plus the pulse */
 
 #define EDR_EVENT_LONGITUDINAL 1u
 
@@ -36,18 +40,20 @@ typedef struct {
     uint32_t     ignition_cycle;
     uint32_t     time_zero_ms;    /* sim time of event time zero             */
     uint32_t     n_pre;           /* valid entries in pre[] (oldest first)   */
+    uint32_t     n_pre10;         /* valid entries in pre10[] (oldest first) */
     uint32_t     n_dv;            /* valid entries in dv_kmh[]               */
     float        max_dv_kmh;      /* signed value of largest |delta-V|       */
     uint32_t     max_dv_time_ms;  /* ms after time zero                      */
-    uint8_t      prev_hash[32];   /* hash of record seq-1 (zeros for seq 1)  */
+    uint8_t      prev_hash[32];   /* hash of the previous file in the chain  */
     uint8_t      signer_pub[32];  /* recorder public key                     */
-    edr_sample_t pre[EDR_PRE_SAMPLES];
+    edr_sample_t pre[EDR_PRE_SAMPLES];     /* last 5 s at 100 Hz             */
+    edr_sample_t pre10[EDR_PRE10_SAMPLES]; /* last 20 s at 10 Hz             */
     float        dv_kmh[EDR_DV_POINTS]; /* cumulative delta-V at 0,10..250 ms */
     uint8_t      hash[32];
     uint8_t      sig[64];
 } edr_record_t;
 
-#define EDR_RECORD_SIZE 14312u
+#define EDR_RECORD_SIZE 19916u
 _Static_assert(sizeof(edr_record_t) == EDR_RECORD_SIZE, "record layout changed");
 _Static_assert(offsetof(edr_record_t, hash) == EDR_RECORD_SIZE - 96, "hash offset");
 

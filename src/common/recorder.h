@@ -2,10 +2,10 @@
  * Amber - recorder state machine (portable; driven by edr-recorder's
  * real-time loop on QNX, and directly by the unit tests on the host).
  *
- *   ARMED      every sample goes into the 5 s ring buffer and the trigger
- *   CAPTURING  trigger fired: the pre-crash buffer is frozen into the record
- *              and delta-V is accumulated out to 250 ms after time zero
- *   COMMITTING record complete: caller seals + commits it (recorder_commit)
+ *   ARMED      samples fill the 20 s / 10 Hz ring and the 5 s / 100 Hz ring
+ *   COMMITTING phase 1 is frozen: caller commits event_N_pre.edr immediately
+ *   CAPTURING  phase 1 is durable; delta-V accumulates out to 250 ms
+ *   COMMITTING phase 2 is complete: caller commits event_N_full.edr
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -21,10 +21,14 @@
 #define RECORDER_HOLDOFF_SAMPLES 100   /* 1 s after a commit before re-arming */
 
 typedef struct {
-    ringbuf_t      rb;
+    ringbuf_t      rb;         /* last 5 s at 100 Hz */
+    ringbuf_t      slow;       /* last 20 s at 10 Hz */
+    uint32_t       slow_div;   /* samples since the last 10 Hz point */
     crash_detect_t cd;
     edr_record_t   rec;
     uint32_t       dv_n;
+    int            commit_phase; /* EDR_PHASE_PRE or EDR_PHASE_FULL */
+    uint64_t       phase1_t0_ns; /* monotonic time at the phase-1 trigger */
     uint32_t       holdoff;
     uint32_t       next_seq;
     uint8_t        last_hash[32];
@@ -39,11 +43,12 @@ typedef struct {
  * Returns 0 or -errno. */
 int recorder_open(recorder_t *r, const char *dir, uint32_t ignition_cycle);
 
-/* Feed one sample. Returns 1 when a record is complete and must be committed. */
+/* Feed one sample. Returns EDR_PHASE_PRE or EDR_PHASE_FULL when that phase
+ * must be committed now, otherwise 0. */
 int recorder_feed(recorder_t *r, const edr_sample_t *s);
 
-/* Seal (hash + sign) and durably commit the completed record, then re-arm.
- * Returns 0 or -errno. */
+/* Seal and durably commit the phase recorder_feed just returned.
+ * Phase 1 stays in CAPTURING. Phase 2 re-arms. Returns 0 or -errno. */
 int recorder_commit(recorder_t *r);
 
 #endif

@@ -10,9 +10,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-void edr_store_path(const char *dir, uint32_t seq, char *out, size_t n)
+void edr_store_path(const char *dir, uint32_t seq, int phase, char *out, size_t n)
 {
-    snprintf(out, n, "%s/event_%06u.edr", dir, seq);
+    const char *kind = phase == EDR_PHASE_FULL ? "full" : "pre";
+    snprintf(out, n, "%s/event_%06u_%s.edr", dir, seq, kind);
+}
+
+static int record_phase(const edr_record_t *r)
+{
+    return (r->flags & EDR_FLAG_FULL) ? EDR_PHASE_FULL : EDR_PHASE_PRE;
 }
 
 static int write_all(int fd, const void *buf, size_t len)
@@ -48,8 +54,10 @@ static int fsync_dir(const char *dir)
 int edr_store_commit(const char *dir, const edr_record_t *r)
 {
     char tmp[512], fin[512];
-    snprintf(tmp, sizeof tmp, "%s/event_%06u.tmp", dir, r->seq);
-    edr_store_path(dir, r->seq, fin, sizeof fin);
+    int phase = record_phase(r);
+    const char *kind = phase == EDR_PHASE_FULL ? "full" : "pre";
+    snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.tmp", dir, r->seq, kind);
+    edr_store_path(dir, r->seq, phase, fin, sizeof fin);
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0444);
     if (fd < 0)
@@ -116,13 +124,19 @@ int edr_store_scan(const char *dir, uint32_t *seqs, int max)
     struct dirent *e;
     while ((e = readdir(d)) && n < max) {
         unsigned s;
-        char ext[8];
-        if (sscanf(e->d_name, "event_%u.%7s", &s, ext) == 2 && strcmp(ext, "edr") == 0)
+        char kind[16];
+        if (sscanf(e->d_name, "event_%u_%15s", &s, kind) == 2 &&
+            (strcmp(kind, "pre.edr") == 0 || strcmp(kind, "full.edr") == 0))
             seqs[n++] = s;
     }
     closedir(d);
     qsort(seqs, (size_t)n, sizeof(*seqs), cmp_u32);
-    return n;
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (w == 0 || seqs[i] != seqs[w - 1])
+            seqs[w++] = seqs[i];
+    }
+    return w;
 }
 
 int edr_store_cleanup_tmp(const char *dir)
@@ -221,29 +235,64 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
     char path[512];
 
     for (int i = 0; i < n; i++) {
-        edr_store_path(dir, seqs[i], path, sizeof path);
+        int gap = seqs[i] != expect_seq;
+        int pre_ok = 0;
+        edr_store_path(dir, seqs[i], EDR_PHASE_PRE, path, sizeof path);
         edr_status_t st = edr_store_load(path, &r);
-        if (st == EDR_OK)
-            st = edr_record_check(&r, pinned_pub);
-        if (st == EDR_OK && seqs[i] != expect_seq)
-            st = EDR_ERR_GAP;               /* earlier record(s) deleted */
-        if (st == EDR_OK && r.seq != seqs[i])
-            st = EDR_ERR_FIELDS;            /* file renamed */
-        if (st == EDR_OK) {
-            const uint8_t zero[32] = {0};
-            const uint8_t *want = have_prev ? prev : zero;
-            if (memcmp(r.prev_hash, want, 32) != 0)
-                st = EDR_ERR_CHAIN;
-        }
-        if (st != EDR_OK)
+        if (st == EDR_ERR_IO) {
+            /* phase 2 with no phase 1, or a hole, is not a clean absence */
+            st = EDR_ERR_GAP;
             failures++;
-        if (cb)
-            cb(ctx, seqs[i], path, st == EDR_ERR_IO || st == EDR_ERR_SIZE ? NULL : &r, st);
+            if (cb)
+                cb(ctx, seqs[i], path, NULL, st);
+        } else {
+            if (st == EDR_OK)
+                st = edr_record_check(&r, pinned_pub);
+            if (st == EDR_OK && (r.flags & EDR_FLAG_PRE) == 0)
+                st = EDR_ERR_FIELDS;
+            if (st == EDR_OK && gap)
+                st = EDR_ERR_GAP;
+            if (st == EDR_OK && r.seq != seqs[i])
+                st = EDR_ERR_FIELDS;
+            if (st == EDR_OK) {
+                const uint8_t zero[32] = {0};
+                const uint8_t *want = have_prev ? prev : zero;
+                if (memcmp(r.prev_hash, want, 32) != 0)
+                    st = EDR_ERR_CHAIN;
+            }
+            if (st != EDR_OK)
+                failures++;
+            if (cb)
+                cb(ctx, seqs[i], path, st == EDR_ERR_IO || st == EDR_ERR_SIZE ? NULL : &r, st);
+            if (st == EDR_OK)
+                pre_ok = 1;
+            if (st != EDR_ERR_IO && st != EDR_ERR_SIZE) {
+                memcpy(prev, r.hash, 32);
+                have_prev = 1;
+            }
+        }
 
-        /* continue the chain from what is actually on disk */
-        if (st != EDR_ERR_IO && st != EDR_ERR_SIZE) {
-            memcpy(prev, r.hash, 32);
-            have_prev = 1;
+        edr_store_path(dir, seqs[i], EDR_PHASE_FULL, path, sizeof path);
+        if (access(path, F_OK) == 0) {
+            st = edr_store_load(path, &r);
+            if (st == EDR_OK)
+                st = edr_record_check(&r, pinned_pub);
+            if (st == EDR_OK && (r.flags & EDR_FLAG_FULL) == 0)
+                st = EDR_ERR_FIELDS;
+            if (st == EDR_OK && r.seq != seqs[i])
+                st = EDR_ERR_FIELDS;
+            if (st == EDR_OK) {
+                if (!pre_ok || !have_prev || memcmp(r.prev_hash, prev, 32) != 0)
+                    st = EDR_ERR_CHAIN;
+            }
+            if (st != EDR_OK)
+                failures++;
+            if (cb)
+                cb(ctx, seqs[i], path, st == EDR_ERR_IO || st == EDR_ERR_SIZE ? NULL : &r, st);
+            if (st != EDR_ERR_IO && st != EDR_ERR_SIZE) {
+                memcpy(prev, r.hash, 32);
+                have_prev = 1;
+            }
         }
         expect_seq = seqs[i] + 1;
     }

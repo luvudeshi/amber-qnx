@@ -28,7 +28,7 @@ enum rec_state {
 typedef struct {
     uint32_t state;           /* enum rec_state                              */
     uint32_t events;          /* events triggered                            */
-    uint32_t commits_on_time; /* committed within EDR_COMMIT_DEADLINE_MS     */
+    uint32_t commits_on_time; /* phase-1 commits within EDR_PHASE1_DEADLINE_MS */
     uint32_t commits_late;    /* committed, but after the deadline           */
     uint32_t commits_failed;  /* write/fsync/rename failed                   */
     uint32_t last_seq;        /* sequence number of last committed record    */

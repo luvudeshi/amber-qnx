@@ -52,7 +52,8 @@ edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub)
         return EDR_ERR_MAGIC;
     if (r->version != EDR_VERSION)
         return EDR_ERR_VERSION;
-    if (r->n_pre > EDR_PRE_SAMPLES || r->n_dv > EDR_DV_POINTS || r->seq == 0)
+    if (r->n_pre > EDR_PRE_SAMPLES || r->n_pre10 > EDR_PRE10_SAMPLES ||
+        r->n_dv > EDR_DV_POINTS || r->seq == 0)
         return EDR_ERR_FIELDS;
 
     uint8_t h[32];

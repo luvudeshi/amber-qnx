@@ -8,6 +8,7 @@
 #include <math.h>
 
 static recorder_t rec;
+static recorder_t rec_cut;
 static edr_record_t r;
 
 static int run(const char *dir, scenario_id_t id, int seconds)
@@ -36,16 +37,28 @@ int main(void)
 
     CHECK(run(dir, SCN_HIGHWAY, 12) == 0);
     CHECK(run(dir, SCN_HARD_BRAKE, 12) == 0);
-    CHECK(run(dir, SCN_FRONTAL, 12) == 1);
-    CHECK(run(dir, SCN_REAR_END, 12) == 1);
+    CHECK(run(dir, SCN_FRONTAL, 12) == 2);     /* phase 1 at the trigger, phase 2 after 250 ms */
+    CHECK(run(dir, SCN_REAR_END, 12) == 2);
 
     CHECK(edr_store_verify_all(dir, rec.pk, NULL, NULL) == 0);
 
-    /* frontal record: seq 1, full pre-crash buffer, locked airbag event */
-    edr_store_path(dir, 1, path, sizeof path);
+    /* frontal phase 1: frozen at the trigger, no dependence on the pulse surviving */
+    static edr_record_t pre;
+    edr_store_path(dir, 1, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &pre) == EDR_OK);
+    CHECK(pre.flags & EDR_FLAG_PRE);
+    CHECK(pre.n_pre == EDR_PRE_SAMPLES);
+    CHECK(pre.n_pre10 == EDR_PRE10_SAMPLES);
+    CHECK(pre.n_dv == EDR_TRIGGER_SAMPLES);
+
+    /* frontal phase 2: full pulse, locked airbag event, chained to phase 1 */
+    edr_store_path(dir, 1, EDR_PHASE_FULL, path, sizeof path);
     CHECK(edr_store_load(path, &r) == EDR_OK);
     CHECK(r.seq == 1 && r.ignition_cycle == 17);
+    CHECK(r.flags & EDR_FLAG_FULL);
+    CHECK(memcmp(r.prev_hash, pre.hash, 32) == 0);
     CHECK(r.n_pre == EDR_PRE_SAMPLES);
+    CHECK(r.n_pre10 == EDR_PRE10_SAMPLES);
     CHECK(r.n_dv == EDR_DV_POINTS);
     CHECK_MSG(r.max_dv_kmh < -36.0f && r.max_dv_kmh > -48.0f, "frontal max dV %.1f", r.max_dv_kmh);
     CHECK(r.flags & EDR_FLAG_LOCKED);
@@ -55,19 +68,52 @@ int main(void)
     for (int i = 1; i < EDR_DV_POINTS; i++)                 /* dV monotonic down */
         CHECK(r.dv_kmh[i] <= r.dv_kmh[i - 1] + 0.5f);
 
-    /* rear-end record: chained to the frontal one, not locked, belt off */
-    static edr_record_t r2;
-    edr_store_path(dir, 2, path, sizeof path);
+    /* rear-end phase 1 chains to the frontal phase 2; its phase 2 is not locked */
+    static edr_record_t r2, rear_pre;
+    edr_store_path(dir, 2, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &rear_pre) == EDR_OK);
+    CHECK(memcmp(rear_pre.prev_hash, r.hash, 32) == 0);
+    edr_store_path(dir, 2, EDR_PHASE_FULL, path, sizeof path);
     CHECK(edr_store_load(path, &r2) == EDR_OK);
-    CHECK(memcmp(r2.prev_hash, r.hash, 32) == 0);
+    CHECK(memcmp(r2.prev_hash, rear_pre.hash, 32) == 0);
     CHECK(!(r2.flags & EDR_FLAG_LOCKED));
     CHECK(r2.pre[0].belt_driver == 0);
     CHECK_MSG(fabsf(r2.max_dv_kmh) > 17.0f && fabsf(r2.max_dv_kmh) < 25.0f, "rear-end max dV %.1f", r2.max_dv_kmh);
 
-    /* reopening continues the chain at seq 3 */
+    /* reopening continues the chain at seq 3, from the newest full record */
     static recorder_t rec2;
     CHECK(recorder_open(&rec2, dir, 18) == 0);
     CHECK(rec2.next_seq == 3);
     CHECK(memcmp(rec2.last_hash, r2.hash, 32) == 0);
+
+    /* Power cut at the trigger: rings are warm, phase 1 is durable, phase 2 never starts. */
+    test_tmpdir(dir, sizeof dir, "pipeline_pre");
+    CHECK(recorder_open(&rec_cut, dir, 3) == 0);
+    vehicle_t cut;
+    vehicle_init(&cut, 11);
+    vehicle_set_scenario(&cut, SCN_HIGHWAY);
+    for (int i = 0; i < 20 * 100; i++) {
+        edr_sample_t s;
+        vehicle_step(&cut, &s);
+        CHECK(recorder_feed(&rec_cut, &s) == 0);
+    }
+    vehicle_set_scenario(&cut, SCN_FRONTAL);
+    int got_pre = 0;
+    for (int i = 0; i < 12 * 100 && !got_pre; i++) {
+        edr_sample_t s;
+        vehicle_step(&cut, &s);
+        int phase = recorder_feed(&rec_cut, &s);
+        if (!phase)
+            continue;
+        CHECK(phase == EDR_PHASE_PRE);
+        CHECK(recorder_commit(&rec_cut) == 0);
+        got_pre = 1;
+    }
+    CHECK(got_pre == 1);
+    CHECK(edr_store_verify_all(dir, rec_cut.pk, NULL, NULL) == 0);
+    edr_store_path(dir, rec_cut.rec.seq, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(access(path, F_OK) == 0);
+    edr_store_path(dir, rec_cut.rec.seq, EDR_PHASE_FULL, path, sizeof path);
+    CHECK(access(path, F_OK) != 0);
     CHECK_DONE();
 }

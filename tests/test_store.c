@@ -10,14 +10,20 @@ static edr_record_t r;
 static uint8_t sk[64], pk[32];
 static uint8_t prev[32];
 
-static void commit(const char *dir, uint32_t seq)
+static void commit_phase(const char *dir, uint32_t seq, int phase)
 {
     edr_record_init(&r, seq, prev);
+    r.flags = phase == EDR_PHASE_FULL ? EDR_FLAG_FULL : EDR_FLAG_PRE;
     r.n_pre = 1;
     r.pre[0].speed_kmh = (float)seq;
     edr_record_seal(&r, sk, pk);
     CHECK(edr_store_commit(dir, &r) == 0);
     memcpy(prev, r.hash, 32);
+}
+
+static void commit(const char *dir, uint32_t seq)
+{
+    commit_phase(dir, seq, EDR_PHASE_PRE);
 }
 
 static int fails_at;
@@ -52,7 +58,7 @@ int main(void)
     CHECK(edr_store_scan(dir, seqs, 16) == 5);
 
     /* leftover .tmp from an interrupted commit is removed, chain still OK */
-    snprintf(path, sizeof path, "%s/event_000006.tmp", dir);
+    snprintf(path, sizeof path, "%s/event_000006_pre.tmp", dir);
     int fd = open(path, O_WRONLY | O_CREAT, 0644);
     CHECK(fd >= 0); if (fd >= 0) { (void)write(fd, "partial", 7); close(fd); }
     CHECK(edr_store_cleanup_tmp(dir) == 1);
@@ -60,7 +66,7 @@ int main(void)
     CHECK(verify(dir) == 0);
 
     /* flip one byte in record 3 -> record 3 fails (hash) and so does 4 (chain) */
-    edr_store_path(dir, 3, path, sizeof path);
+    edr_store_path(dir, 3, EDR_PHASE_PRE, path, sizeof path);
     chmod(path, 0644);
     fd = open(path, O_RDWR);
     CHECK(fd >= 0);
@@ -80,9 +86,31 @@ int main(void)
     CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
     for (uint32_t s = 1; s <= 4; s++)
         commit(dir, s);
-    edr_store_path(dir, 2, path, sizeof path);
+    edr_store_path(dir, 2, EDR_PHASE_PRE, path, sizeof path);
     CHECK(unlink(path) == 0);
     CHECK(verify(dir) >= 1);
     CHECK_MSG(fails_at == 3, "gap reported at %d", fails_at);
+
+    /* phase 2 chains to phase 1; phase 2 alone is a failure */
+    test_tmpdir(dir, sizeof dir, "store_phases");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    commit_phase(dir, 1, EDR_PHASE_PRE);
+    commit_phase(dir, 1, EDR_PHASE_FULL);
+    CHECK(verify(dir) == 0);
+    edr_store_path(dir, 1, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(unlink(path) == 0);
+    CHECK(verify(dir) >= 1);
+
+    /* a torn pre file (a few bytes, not a full record) is a failure */
+    test_tmpdir(dir, sizeof dir, "store_torn");
+    snprintf(path, sizeof path, "%s/event_000003_pre.edr", dir);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        (void)write(fd, "torn", 4);
+        close(fd);
+    }
+    CHECK(verify(dir) >= 1);
     CHECK_DONE();
 }

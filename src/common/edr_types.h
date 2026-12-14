@@ -2,12 +2,12 @@
  * Amber - crash-proof event data recorder for QNX 8.0
  * Shared constants and the per-sample data layout.
  *
- * Field choices follow US 49 CFR Part 563 (Event Data Recorders):
- *   - pre-crash data covers 5 s before time zero (Part 563 requires 2 Hz;
- *     Amber records at 100 Hz),
- *   - longitudinal delta-V is recorded every 10 ms from 0 to 250 ms,
- *   - an "event" is triggered by a longitudinal delta-V of >= 8 km/h
- *     within a 150 ms interval.
+ * Field choices follow the December 2024 update of US 49 CFR Part 563:
+ *   - 20 s of pre-crash data at 10 Hz, plus the last 5 s at 100 Hz,
+ *   - longitudinal delta-V every 10 ms from 0 to 250 ms,
+ *   - an event triggers on longitudinal delta-V of >= 8 km/h within 150 ms.
+ * The pre-crash buffer is committed at the trigger (phase 1). The 250 ms
+ * pulse is a second commit (phase 2) only if power lasts that long.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -20,17 +20,22 @@
 #define AMBER_SAMPLE_MS        10
 
 #define EDR_PRE_SECONDS        5
-#define EDR_PRE_SAMPLES        (EDR_PRE_SECONDS * AMBER_SAMPLE_HZ)   /* 500 */
+#define EDR_PRE_SAMPLES        (EDR_PRE_SECONDS * AMBER_SAMPLE_HZ)   /* 500, 100 Hz */
+#define EDR_PRE10_HZ           10
+#define EDR_PRE10_SECONDS      20
+#define EDR_PRE10_SAMPLES      (EDR_PRE10_SECONDS * EDR_PRE10_HZ)    /* 200 */
+#define EDR_PRE10_STRIDE       (AMBER_SAMPLE_HZ / EDR_PRE10_HZ)      /* 10 */
 #define EDR_DV_POINTS          26      /* 0, 10, ... 250 ms */
 #define EDR_TRIGGER_WINDOW_MS  150
 #define EDR_TRIGGER_SAMPLES    (EDR_TRIGGER_WINDOW_MS / AMBER_SAMPLE_MS) /* 15 */
 #define EDR_TRIGGER_DV_KMH     8.0f
 #define EDR_AIRBAG_DV_KMH      25.0f   /* simulated airbag deployment threshold */
 
-/* Our own software deadline: a captured record must be durable on the
- * Power-Safe filesystem within this many ms after capture completes
- * (models the energy reserve of the EDR's backup capacitors). */
-#define EDR_COMMIT_DEADLINE_MS 150
+/* Phase 1 must be durable within this many ms of the trigger. */
+#define EDR_PHASE1_DEADLINE_MS 100
+
+#define EDR_PHASE_PRE          1
+#define EDR_PHASE_FULL         2
 
 #define AMBER_G                9.80665f
 
