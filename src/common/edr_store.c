@@ -121,12 +121,12 @@ off_t edr_store_reserve_bytes(const char *dir)
 
 /* Write tmp, fsync, rename over fin, fsync the directory. */
 static int write_replace(const char *dir, const char *tmp, const char *fin,
-                         const edr_record_t *r)
+                         const void *buf, size_t len)
 {
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0444);
     if (fd < 0)
         return -errno;
-    int rc = write_all(fd, r, sizeof(*r));
+    int rc = write_all(fd, buf, len);
     if (rc == 0 && fsync(fd) != 0)
         rc = -errno;
     close(fd);
@@ -140,6 +140,20 @@ static int write_replace(const char *dir, const char *tmp, const char *fin,
         return rc;
     }
     return fsync_dir(dir);
+}
+
+int edr_store_write_replace(const char *dir, const char *name, const void *buf, size_t len)
+{
+    char tmp[512], fin[512];
+    if (!name[0] || strchr(name, '/'))
+        return -EINVAL;
+    if ((size_t)snprintf(fin, sizeof fin, "%s/%s", dir, name) >= sizeof fin ||
+        (size_t)snprintf(tmp, sizeof tmp, "%s/%s.tmp", dir, name) >= sizeof tmp)
+        return -ENAMETOOLONG;
+    /* a leftover from an earlier cut is 0444: start a new file, do not reopen it */
+    if (unlink(tmp) != 0 && errno != ENOENT)
+        return -errno;
+    return write_replace(dir, tmp, fin, buf, len);
 }
 
 int edr_store_commit(const char *dir, const edr_record_t *r)
@@ -157,9 +171,9 @@ int edr_store_commit(const char *dir, const edr_record_t *r)
     if (lstat(fin, &st) == 0)
         return -EEXIST;
 
-    int rc = write_replace(dir, tmp, fin, r);
+    int rc = write_replace(dir, tmp, fin, r, sizeof(*r));
     if (rc == -ENOSPC && reserve_release(dir, (off_t)EDR_RESERVE_STEP * EDR_RECORD_SIZE))
-        rc = write_replace(dir, tmp, fin, r);  /* the evidence partition was full */
+        rc = write_replace(dir, tmp, fin, r, sizeof(*r));  /* the evidence partition was full */
     return rc;
 }
 
@@ -309,6 +323,77 @@ int edr_pubkey_load(const char *file, uint8_t public_key[32])
     return read_exact(file, public_key, 32);
 }
 
+/* The device key seed: 0, -ENOENT, -EBADMSG (not a 32-byte regular file) or -errno. */
+static int load_seed(const char *file, uint8_t seed[32])
+{
+    int fd = open(file, O_RDONLY);
+    if (fd < 0)
+        return -errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = -errno;
+        close(fd);
+        return e;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size != 32) {
+        close(fd);
+        return -EBADMSG;
+    }
+    ssize_t r = read(fd, seed, 32);
+    int e = errno;
+    close(fd);
+    if (r != 32)
+        return r < 0 ? -e : -EBADMSG;
+    return 0;
+}
+
+/* Does dir hold any record file? (1 also when it cannot be listed.) */
+static int store_has_records(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return 1;
+    struct dirent *e;
+    uint32_t s;
+    int found = 0;
+    while (!found && (e = readdir(d)))
+        found = edr_store_parse_name(e->d_name, &s, NULL) == 0;
+    closedir(d);
+    return found;
+}
+
+/* Create <dir>/.key all-or-nothing: write .key.tmp, fsync, link() it to .key
+ * (which fails rather than replace a key), remove .key.tmp, fsync the
+ * directory. A power cut leaves either no .key or the complete one. */
+static int create_key(const char *dir, const char *keyf, uint8_t seed[32])
+{
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s/.key.tmp", dir);
+    int rc = read_exact("/dev/urandom", seed, 32);
+    if (rc != 0)
+        return rc;
+    if (unlink(tmp) != 0 && errno != ENOENT)
+        return -errno;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0400);
+    if (fd < 0)
+        return -errno;
+    rc = write_all(fd, seed, 32);
+    if (rc == 0 && fsync(fd) != 0)
+        rc = -errno;
+    close(fd);
+    if (rc == 0 && link(tmp, keyf) != 0) {
+        rc = -errno;
+        /* no hard links on this filesystem: .key is absent, so a rename
+         * cannot replace one either */
+        if (rc != -EEXIST && rename(tmp, keyf) == 0)
+            rc = 0;
+    }
+    unlink(tmp);
+    if (rc == 0)
+        rc = fsync_dir(dir);
+    return rc;
+}
+
 int edr_key_load_or_create(const char *dir, uint8_t secret_key[64],
                            uint8_t public_key[32])
 {
@@ -317,35 +402,38 @@ int edr_key_load_or_create(const char *dir, uint8_t secret_key[64],
     snprintf(pubf, sizeof pubf, "%s/pubkey", dir);
 
     uint8_t seed[32];
-    int rc = read_exact(keyf, seed, 32);
-    if (rc == -ENOENT) {
-        rc = read_exact("/dev/urandom", seed, 32);
-        if (rc != 0)
-            return rc;
-        int fd = open(keyf, O_WRONLY | O_CREAT | O_EXCL, 0400);
-        if (fd < 0)
+    int rc = load_seed(keyf, seed);
+    if (rc == -EBADMSG) {
+        if (store_has_records(dir)) {
+            fprintf(stderr, "edr store: fatal: %s is not a 32-byte key and %s holds records. "
+                    "Refusing to make a new key: restore the key or provision a new store.\n",
+                    keyf, dir);
+            return -EBADMSG;
+        }
+        /* nothing was ever signed with it: start again */
+        if (unlink(keyf) != 0)
             return -errno;
-        rc = write_all(fd, seed, 32);
-        if (rc == 0 && fsync(fd) != 0)
-            rc = -errno;
-        close(fd);
-        if (rc != 0)
-            return rc;
-    } else if (rc != 0) {
-        return rc;
+        rc = -ENOENT;
     }
+    if (rc == -ENOENT) {
+        rc = create_key(dir, keyf, seed);
+        if (rc == -EEXIST)              /* another process made it first */
+            rc = load_seed(keyf, seed);
+    }
+    if (rc != 0)
+        return rc;
     edr_keypair_from_seed(seed, secret_key, public_key);
     memset(seed, 0, sizeof seed);
 
-    /* (re)write the public key so verifiers can pin it */
-    unlink(pubf);
-    int fd = open(pubf, O_WRONLY | O_CREAT | O_TRUNC, 0444);
-    if (fd >= 0) {
-        write_all(fd, public_key, 32);
-        fsync(fd);
-        close(fd);
+    /* (re)write the public key so verifiers can pin it: a new file renamed
+     * over the old one, so a power cut leaves the old or the new key, never
+     * no pubkey or a torn one */
+    uint8_t cur[32];
+    if (read_exact(pubf, cur, 32) != 0 || memcmp(cur, public_key, 32) != 0) {
+        rc = edr_store_write_replace(dir, "pubkey", public_key, 32);
+        if (rc != 0)
+            fprintf(stderr, "edr store: cannot write %s: %s\n", pubf, strerror(-rc));
     }
-    fsync_dir(dir);
     return 0;
 }
 
@@ -359,7 +447,8 @@ static int tombstone_file(const char *dir, uint32_t seq, int phase, edr_record_t
     edr_record_tombstone(r);
     snprintf(tmp, sizeof tmp, "%s/event_%06u_%s.erase.tmp", dir, seq,
              phase == EDR_PHASE_FULL ? "full" : "pre");
-    int rc = write_replace(dir, tmp, fin, r);
+    unlink(tmp);                        /* a 0444 leftover of an interrupted erase */
+    int rc = write_replace(dir, tmp, fin, r, sizeof(*r));
     return rc < 0 ? rc : 1;
 }
 
@@ -368,6 +457,7 @@ int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub
     static edr_record_t r;
     char path[512];
     int present = 0, erased = 0;
+    int have[EDR_PHASE_FULL + 1] = {0}, live[EDR_PHASE_FULL + 1] = {0};
     if (seq < 1 || seq > EDR_MAX_RECORDS)
         return -ERANGE;
     /* every phase file of the event must verify and be unlocked first */
@@ -377,6 +467,7 @@ int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub
         if (st == EDR_ERR_IO && access(path, F_OK) != 0)
             continue;
         present++;
+        have[phase] = 1;
         if (st == EDR_OK)
             st = edr_record_check(&r, pinned_pub);
         if (st == EDR_ERASED) {
@@ -387,9 +478,15 @@ int edr_store_tombstone(const char *dir, uint32_t seq, const uint8_t *pinned_pub
             return -EBADMSG;            /* does not verify: kept as evidence */
         if (r.flags & EDR_FLAG_LOCKED)
             return -EPERM;              /* Part 563: locked events stay */
+        live[phase] = 1;
     }
     if (!present)
         return -ENOENT;
+    if (have[EDR_PHASE_FULL] && !have[EDR_PHASE_PRE])
+        return -EBADMSG;                /* phase 2 with no phase 1 does not verify */
+    if (live[EDR_PHASE_PRE] && !have[EDR_PHASE_FULL])
+        return -EPERM;                  /* incomplete: power was lost mid-crash, so
+                                           it may be an airbag event never locked */
     if (erased == present)
         return -EALREADY;
     /* full first: if power fails in between, the event is half erased, still
@@ -420,6 +517,8 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
     for (int i = 0; i < n; i++) {
         int gap = seqs[i] != expect_seq;
         int pre_ok = 0;
+        edr_store_path(dir, seqs[i], EDR_PHASE_FULL, path, sizeof path);
+        int have_full = access(path, F_OK) == 0;
         edr_store_path(dir, seqs[i], EDR_PHASE_PRE, path, sizeof path);
         edr_status_t st = edr_store_load(path, &r);
         if (st == EDR_ERR_IO) {
@@ -443,6 +542,11 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
                 if (memcmp(r.prev_hash, want, 32) != 0)
                     st = EDR_ERR_CHAIN;
             }
+            /* an erase tombstones phase 2 first and needs it to exist, so a
+             * phase-1 tombstone alone is an incomplete event erased behind
+             * edr-mgr's back (or a phase-2 file deleted afterwards) */
+            if (st == EDR_ERASED && !have_full)
+                st = EDR_ERR_INCOMPLETE_ERASED;
             if (!EDR_STATUS_GOOD(st))
                 failures++;
             if (cb)
@@ -456,7 +560,7 @@ int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
         }
 
         edr_store_path(dir, seqs[i], EDR_PHASE_FULL, path, sizeof path);
-        if (access(path, F_OK) == 0) {
+        if (have_full) {
             st = edr_store_load(path, &r);
             if (st == EDR_OK)
                 st = edr_record_check(&r, pinned_pub);

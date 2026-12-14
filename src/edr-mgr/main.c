@@ -681,6 +681,13 @@ static int do_erase(resmgr_context_t *ctp, struct edr_ocb *o, uint32_t seq)
     }
     if (!present)
         return ENOENT;
+    edr_store_path(g_dir, seq, EDR_PHASE_FULL, path, sizeof path);
+    if (erased < present && access(path, F_OK) != 0) {
+        /* phase 1 only: power was lost mid-crash, so it may be an airbag
+         * crash that never got its LOCKED flag */
+        log_refusal(ctp, what, "incomplete event (no phase-2 file): kept as evidence");
+        return EPERM;
+    }
     if (erased == present)
         return EALREADY;
     if (!g_allow_erase) {

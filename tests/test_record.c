@@ -39,5 +39,19 @@ int main(void)
 
     copy = r; memcpy(copy.magic, "XXXXXXXX", 8);
     CHECK(edr_record_check(&copy, pk) == EDR_ERR_MAGIC);
+
+    /* format v3: the header hash binds the flags and data_hash, data_hash the data */
+    copy = r; copy.flags ^= EDR_FLAG_LOCKED;
+    CHECK(edr_record_check(&copy, pk) == EDR_ERR_HASH);
+    copy = r; copy.data_hash[0] ^= 1;
+    CHECK(edr_record_check(&copy, pk) == EDR_ERR_HASH);
+    copy = r; copy.time_zero_ms += 10;
+    CHECK(edr_record_check(&copy, pk) == EDR_ERR_HASH);
+    copy = r; copy.version = 2;                  /* version 2 is not read */
+    CHECK(edr_record_check(&copy, pk) == EDR_ERR_VERSION);
+    /* an honest tombstone keeps the header hash and so verifies */
+    copy = r; edr_record_tombstone(&copy);
+    CHECK(edr_record_check(&copy, pk) == EDR_ERASED);
+    CHECK(copy.n_pre == 0 && copy.dv_kmh[25] == 0.0f && copy.seq == 1);
     CHECK_DONE();
 }

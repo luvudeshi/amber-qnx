@@ -7,7 +7,11 @@
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { checkSentence, checkNarrative, extractNumbers, computeFacts, templateNarrative, reconstruct, renderMarkdown }
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkSentence, checkNarrative, extractNumbers, computeFacts, templateNarrative, reconstruct, renderMarkdown,
+  nonFiniteFields, runVerify }
   from './reader.mjs';
 
 /* fact fixture in the reader's own format (values as in the frontal scenario record) */
@@ -439,6 +443,37 @@ t('failed records elsewhere in the store are reported', async () => {
   const md = renderMarkdown(rep);
   assert.match(md, /WARNING: 1 other record\(s\) in the store FAILED/);
   assert.match(md, /record 1 \(hash mismatch \(record altered\)\)/);
+});
+
+t('null (a float that was not finite) in a verified record is refused, never read as 0', async () => {
+  const rec = synth();
+  rec.pre.speed_kmh[40] = null;
+  rec.max_dv_kmh = null;
+  assert.deepEqual(nonFiniteFields(rec).sort(), ['max_dv_kmh', 'pre.speed_kmh[40]']);
+  assert.deepEqual(nonFiniteFields(synth()), []);
+  const rep = await reconstruct(verifyOf([rec]), { url: 'http://127.0.0.1:9' });
+  assert.equal(rep.refused, true);
+  assert.match(rep.message, /not finite numbers/);
+  assert.match(rep.message, /pre\.speed_kmh\[40\]/);
+  assert.match(renderMarkdown(rep), /reconstruction refused/);
+});
+t('the bad stores from tests/test_verify_json.c are refused cleanly', async () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const bin = path.join(repo, 'build/host/edr-verify');
+  const cases = { ndv: /field values out of range/, nan: /hash mismatch/, magic: /not an Amber record/ };
+  for (const [name, re] of Object.entries(cases)) {
+    const dir = path.join(repo, 'build/host/testdata', `verify_json_${name}`);
+    if (!fs.existsSync(bin) || !fs.existsSync(dir)) {
+      console.log(`  (skipped ${name}: run make HOST=1 test first)`);
+      continue;
+    }
+    const v = runVerify(`'${bin}' -d '${dir}' -j`, repo);
+    assert.equal(v.outcome, 'corrupt');
+    const rep = await reconstruct(v, { seq: 2, url: 'http://127.0.0.1:9' });
+    assert.equal(rep.refused, true, name);
+    assert.match(rep.message, /FAILED integrity verification/);
+    assert.match(rep.record.status, re);
+  }
 });
 
 await Promise.all(pending);

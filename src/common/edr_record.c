@@ -19,6 +19,8 @@ const char *edr_status_str(edr_status_t st)
     case EDR_ERR_IO:      return "I/O error";
     case EDR_ERR_SIZE:    return "wrong size (truncated)";
     case EDR_ERASED:      return "ERASED (tombstone, chain intact)";
+    case EDR_ERR_INCOMPLETE_ERASED:
+        return "erased phase-1 file with no phase-2 file (an incomplete event may not be erased)";
     }
     return "unknown";
 }
@@ -34,16 +36,29 @@ void edr_record_init(edr_record_t *r, uint32_t seq, const uint8_t prev_hash[32])
         memcpy(r->prev_hash, prev_hash, 32);
 }
 
-static void body_hash(const edr_record_t *r, uint8_t out[32])
+/* BLAKE2b-256 of the data: summary fields, samples and delta-V. */
+static void data_hash(const edr_record_t *r, uint8_t out[32])
 {
-    crypto_blake2b(out, 32, (const uint8_t *)r, offsetof(edr_record_t, hash));
+    crypto_blake2b(out, 32, (const uint8_t *)r + EDR_HEADER_END, EDR_DATA_END - EDR_HEADER_END);
+}
+
+/* BLAKE2b-256 of the header (magic .. data_hash). The magic is hashed as
+ * "AMBEREDR" whatever the file holds, so a tombstone keeps the same hash. */
+static void header_hash(const edr_record_t *r, uint8_t out[32])
+{
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx, 32);
+    crypto_blake2b_update(&ctx, (const uint8_t *)EDR_MAGIC, 8);
+    crypto_blake2b_update(&ctx, (const uint8_t *)r + 8, EDR_HEADER_END - 8);
+    crypto_blake2b_final(&ctx, out);
 }
 
 void edr_record_seal(edr_record_t *r, const uint8_t secret_key[64],
                      const uint8_t public_key[32])
 {
     memcpy(r->signer_pub, public_key, 32);
-    body_hash(r, r->hash);
+    data_hash(r, r->data_hash);
+    header_hash(r, r->hash);
     crypto_eddsa_sign(r->sig, secret_key, r->hash, 32);
 }
 
@@ -59,16 +74,21 @@ static int all_zero(const void *p, size_t n)
 void edr_record_tombstone(edr_record_t *r)
 {
     memcpy(r->magic, EDR_TOMB_MAGIC, 8);
-    r->ignition_cycle = 0;
-    r->time_zero_ms = 0;
-    r->n_pre = 0;
-    r->n_pre10 = 0;
-    r->n_dv = 0;
-    r->max_dv_kmh = 0.0f;
-    r->max_dv_time_ms = 0;
-    memset(r->pre, 0, sizeof r->pre);
-    memset(r->pre10, 0, sizeof r->pre10);
-    memset(r->dv_kmh, 0, sizeof r->dv_kmh);
+    memset((uint8_t *)r + EDR_HEADER_END, 0, EDR_DATA_END - EDR_HEADER_END);
+}
+
+/* Header hash, signature and pinned key: the same for records and tombstones. */
+static edr_status_t check_seal(const edr_record_t *r, const uint8_t *pinned_pub)
+{
+    uint8_t h[32];
+    header_hash(r, h);
+    if (crypto_verify32(h, r->hash) != 0)
+        return EDR_ERR_HASH;
+    if (crypto_eddsa_check(r->sig, r->signer_pub, r->hash, 32) != 0)
+        return EDR_ERR_SIG;
+    if (pinned_pub && crypto_verify32(pinned_pub, r->signer_pub) != 0)
+        return EDR_ERR_KEY;
+    return EDR_OK;
 }
 
 static edr_status_t check_tombstone(const edr_record_t *r, const uint8_t *pinned_pub)
@@ -76,16 +96,12 @@ static edr_status_t check_tombstone(const edr_record_t *r, const uint8_t *pinned
     if (r->version != EDR_VERSION)
         return EDR_ERR_VERSION;
     /* a locked record may never be erased; the data must really be gone */
-    if (r->seq == 0 || (r->flags & EDR_FLAG_LOCKED) || r->n_pre || r->n_pre10 || r->n_dv ||
-        r->ignition_cycle || r->time_zero_ms || r->max_dv_kmh != 0.0f || r->max_dv_time_ms ||
-        !all_zero(r->pre, sizeof r->pre) || !all_zero(r->pre10, sizeof r->pre10) ||
-        !all_zero(r->dv_kmh, sizeof r->dv_kmh))
+    if (r->seq == 0 || (r->flags & EDR_FLAG_LOCKED) ||
+        !all_zero((const uint8_t *)r + EDR_HEADER_END, EDR_DATA_END - EDR_HEADER_END))
         return EDR_ERR_FIELDS;
-    if (crypto_eddsa_check(r->sig, r->signer_pub, r->hash, 32) != 0)
-        return EDR_ERR_SIG;
-    if (pinned_pub && crypto_verify32(pinned_pub, r->signer_pub) != 0)
-        return EDR_ERR_KEY;
-    return EDR_ERASED;
+    /* the header (seq, flags, prev_hash, data_hash ...) is exactly as sealed */
+    edr_status_t st = check_seal(r, pinned_pub);
+    return st == EDR_OK ? EDR_ERASED : st;
 }
 
 edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub)
@@ -101,14 +117,10 @@ edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub)
         return EDR_ERR_FIELDS;
 
     uint8_t h[32];
-    body_hash(r, h);
-    if (crypto_verify32(h, r->hash) != 0)
+    data_hash(r, h);
+    if (crypto_verify32(h, r->data_hash) != 0)
         return EDR_ERR_HASH;
-    if (crypto_eddsa_check(r->sig, r->signer_pub, r->hash, 32) != 0)
-        return EDR_ERR_SIG;
-    if (pinned_pub && crypto_verify32(pinned_pub, r->signer_pub) != 0)
-        return EDR_ERR_KEY;
-    return EDR_OK;
+    return check_seal(r, pinned_pub);
 }
 
 void edr_keypair_from_seed(const uint8_t seed[32], uint8_t secret_key[64],

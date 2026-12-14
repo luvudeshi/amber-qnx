@@ -1056,6 +1056,31 @@ export function runVerify(cmd, cwd) {
   }
 }
 
+/**
+ * Fields of one edr-verify record that the fact table reads and that are not
+ * finite numbers. edr-verify prints a NaN or infinite float as null; a
+ * reconstruction must never turn that into 0. Returns field names such as
+ * 'max_dv_kmh' or 'pre.speed_kmh[12]'.
+ */
+export function nonFiniteFields(rec) {
+  const bad = [];
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  for (const k of ['seq', 'event_type', 'ignition_cycle', 'time_zero_ms', 'max_dv_kmh', 'max_dv_time_ms']) {
+    if (rec[k] !== undefined && !isNum(rec[k])) bad.push(k);
+  }
+  if (Array.isArray(rec.dv_kmh)) rec.dv_kmh.forEach((v, i) => { if (!isNum(v)) bad.push(`dv_kmh[${i}]`); });
+  for (const w of ['pre', 'pre10']) {
+    const s = rec[w];
+    if (!s || typeof s !== 'object') continue;
+    for (const [k, arr] of Object.entries(s)) {
+      if (k === 'n') { if (!isNum(arr)) bad.push(`${w}.n`); continue; }
+      if (!Array.isArray(arr)) continue;
+      arr.forEach((v, i) => { if (!isNum(v)) bad.push(`${w}.${k}[${i}]`); });
+    }
+  }
+  return bad;
+}
+
 export async function reconstruct(verify, { seq, model = DEFAULT_MODEL, url = DEFAULT_OLLAMA, allowUnpinned = false } = {}) {
   const recs = Array.isArray(verify.records) ? verify.records : [];
   if (!recs.length) throw new Error(`no records in ${verify.dir ?? 'verify output'}`);
@@ -1090,6 +1115,14 @@ export async function reconstruct(verify, { seq, model = DEFAULT_MODEL, url = DE
         'Pin the recorder key (edr-verify -k PUBKEY_FILE) or pass --allow-unpinned.' };
   }
   if (!rec.pre || !Array.isArray(rec.pre.t_ms)) throw new Error(`record ${rec.seq} has no pre-crash data in the verify output`);
+  const notNumbers = nonFiniteFields(rec);
+  if (notNumbers.length) {
+    return { refused: true, record: { ...base, status: 'values that are not numbers' },
+      message: `Record ${rec.seq} (${rec.file}) verified, but it holds values that are not finite numbers ` +
+        `(edr-verify printed them as null): ${notNumbers.slice(0, 5).join(', ')}` +
+        `${notNumbers.length > 5 ? ` and ${notNumbers.length - 5} more` : ''}. ` +
+        'A reconstruction would have to guess them, so none is produced.' };
+  }
 
   const othersFailed = recs.filter((r) => r !== rec && r.ok !== true).map((r) => ({ seq: r.seq, status: r.status }));
   const facts = computeFacts(rec, { key_pinned: pinned, others_failed: othersFailed });

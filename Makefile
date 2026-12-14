@@ -69,7 +69,8 @@ $(OUT)/obj/tools/%.o: tools/%.c $(wildcard src/common/*.h)
 $(CURDIR)/$(OUT)/%: $(OUT)/% ;
 
 # ---- tests (host only) ----
-TESTS := test_ringbuf test_crash_detect test_record test_store test_pipeline test_trigger_matrix test_ticks
+TESTS := test_ringbuf test_crash_detect test_record test_store test_pipeline test_trigger_matrix test_ticks \
+         test_verify_json
 
 $(OUT)/obj/tests/%.o: tests/%.c tests/check.h $(wildcard src/common/*.h)
 	@mkdir -p $(dir $@)

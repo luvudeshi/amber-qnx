@@ -102,31 +102,39 @@ The decoy refuses to run as root, because as root the attacks on `/data/edr` wou
 
 ## Hash chain, signatures and key pinning
 
-Each record file ([`edr_record.c`](../src/common/edr_record.c)) ends with:
+Each record file ([`edr_record.c`](../src/common/edr_record.c), format version 3) is a header, the data, then the seal:
 
-- `hash` = BLAKE2b-256 of every byte before it, including `prev_hash`, the hash of the previous file;
+- the header holds the sequence number, flags (`LOCKED`, `AIRBAG`, phase), ignition cycle, `prev_hash` (the hash of the previous file), the signer's public key and `data_hash`;
+- `data_hash` = BLAKE2b-256 of the data: time zero, the summary (maximum delta-V and its time), the 100 Hz and 10 Hz samples and the 26 delta-V points;
+- `hash` = BLAKE2b-256 of the header, `data_hash` included, so it covers the data too;
 - `sig` = EdDSA (Curve25519 with BLAKE2b, from Monocypher) over `hash`, made with the recorder's device key.
 
 So:
 
-- **Changing any byte** breaks that file's hash (`hash mismatch (record altered)`).
+- **Changing any byte** breaks that file's `data_hash` or its header hash (`hash mismatch (record altered)`).
 - **Re-hashing a changed file** breaks the signature.
 - **Re-signing with another key** fails the pinned key check (`signed by an unknown key`).
 - **Deleting a file** from the middle of the chain leaves a gap in the sequence numbers (`sequence gap (a record was deleted)`), and the next file's `prev_hash` no longer matches.
 - **Deleting the newest event, or only its `event_N_full.edr`, is not detected.** Nothing after it points back to it, so the store verifies as full or phase-1 intact and looks exactly like a power cut; the recorder then reuses seq N. A production design needs a monotonic counter or a sequence anchored outside the store (in the IFS, a secure element or a remote log) to catch a cut-off tail.
 
-The device key is a 32-byte seed created from `/dev/urandom` on first start (`/data/edr/.key`, 0400). At every start the recorder writes the matching public key to `/data/edr/pubkey` before it arms. `edr-verify` pins that file by default, edr-mgr pins it at start, and the AI reader refuses any record that was not checked against a pinned key.
+The device key is a 32-byte seed created from `/dev/urandom` on first start (`/data/edr/.key`, 0400). At every start the recorder writes the matching public key to `/data/edr/pubkey` before it arms (both files are written so that a power cut cannot leave them torn, see [power-safety.md](power-safety.md#setup-files-the-key-and-pubkey)). `edr-verify` pins that file by default, edr-mgr pins it at start, and the AI reader refuses any record that was not checked against a pinned key. `edr-verify -K` goes further: a store that holds records but has no key to pin fails, instead of passing against the key inside each record.
 
 ## Erase by tombstone
 
 Erasing evidence is sometimes legitimate (for example a workshop clearing a test event). Deleting the file would break the chain for every later event, so Amber never deletes. An approved erase:
 
 1. needs `edr:erase` (only `edrmaint_t`), euid 0 or group `edrmaint`, and edr-mgr started with `-E` (maintenance mode);
-2. is refused for a locked event (`EPERM`) and for a file that does not verify (`EPERM`: it stays as evidence);
-3. replaces each file of the event with a tombstone (magic `AMBERTMB`): all vehicle data zeroed, but sequence number, flags, `prev_hash`, signer, hash and signature kept;
+2. is refused for a locked event (`EPERM`), for a file that does not verify (`EPERM`: it stays as evidence), and for an incomplete event, one with a phase-1 file but no phase-2 file (`EPERM`, logged as `incomplete event`). Phase 1 is sealed at the 8 km/h trigger, before the event can reach the 25 km/h lock threshold, so an event whose power died before phase 2 may be an airbag crash that was never locked. In the published plug-pull campaigns 22 of the 90 cuts left such an event; it now stays as evidence;
+3. replaces each file of the event with a tombstone (magic `AMBERTMB`): the data (time zero, summary, samples, delta-V) zeroed, but the header (sequence number, flags, ignition cycle, `prev_hash`, signer, `data_hash`) and the hash and signature kept;
 4. writes the full file first, then the pre file, each with the same commit protocol, so a power cut in between leaves a half-erased event that still verifies, and erasing again finishes it.
 
 `edr-verify` reports a tombstone as `ERASED (tombstone, chain intact)` and counts it as a pass. A second erase returns `EALREADY`. The image's edr-mgr runs without `-E` and has read-only access to the store, so on the image every erase is refused (`EROFS` for an unlocked event).
+
+What a tombstone proves, and what it does not:
+
+- **It binds the header.** The verifier recomputes the header hash of a tombstone, so the tombstone cannot change the sequence number, the flags, the ignition cycle, `prev_hash` or `data_hash` without failing. The attack a code reader would try (take a sealed `LOCKED` record, set the magic to `AMBERTMB`, clear `LOCKED` and `AIRBAG`, zero the data) fails with `hash mismatch (record altered)`, and a tombstone that keeps `LOCKED` fails with `field values out of range`. Both are in `tests/test_store.c`, and `mkrecords --forge-erase <dir> <seq>` makes the forged files so `edr-verify` can be seen to reject them. Format version 2 did not recompute the hash of a tombstone, so it accepted this forgery; version 2 files are no longer read.
+- **It binds incomplete events at the store level.** A phase-1 tombstone with no phase-2 file fails the store check (`erased phase-1 file with no phase-2 file`), because an approved erase needs the phase-2 file and tombstones it first.
+- **It does not prove who authorised the erase.** A tombstone needs no key: anyone who can write to the store can turn a complete, unlocked event into tombstones, the same power as deleting it. And today the signing key sits on the store too (`/data/edr/.key`), so whoever can write the store as uid `edr`, as root or with the disk in hand can also re-sign records and tombstones as they like, unless the verifier pins a public key kept somewhere else (see the known limitations).
 
 ## Known limitations
 
@@ -136,6 +144,6 @@ These are stated in full in [`image/README.md`](../image/README.md#known-limitat
 - **Root is trusted.** Root can edit the policy, the store and the key.
 - **The pinned key is not an independent trust anchor.** It is written by the recorder at every start and sits on the same disk as the records, so whoever gets uid `edr`, root or the disk itself can replace `.key` and `pubkey` and re-sign the whole chain. A production system would provision the public key read-only in the IFS.
 - **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, leaves a store that verifies and looks like a power cut (see [the hash chain](#hash-chain-signatures-and-key-pinning)). Catching it needs a monotonic counter or a sequence kept outside the store.
-- **A tombstone proves the chain, not the reason** for the erase.
+- **A tombstone proves which record was erased and that it was not locked, not who erased it or why.** It needs no key, and the key that could sign a forgery sits on the same store (see [erase by tombstone](#erase-by-tombstone)).
 - **The simulator's command port is unauthenticated.** Anyone who can reach TCP 5555 can start a scenario and so make the recorder seal (and possibly lock) a crash that did not happen. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no rule to reach the network stack, so the decoy cannot use it.
 - **Evidence disk size.** `/data/edr` is its own 64 MiB qnx6 disk (`/dev/hd1`), mounted `edr:edr` 0750, so filling `/data` through the world-writable `/tmp` no longer touches it, and only the recorder can write to it. The 16-file space reserve stays for the case where the evidence disk itself fills up; it covers a few events, not an unlimited number. The disk has 2,048 inodes, so it holds about 1,000 events (two files each) before it runs out of inodes, well before it runs out of blocks, and the reserve gives back blocks, not inodes.

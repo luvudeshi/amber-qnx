@@ -41,6 +41,196 @@ static int verify(const char *dir)
     return edr_store_verify_all(dir, pk, cb, NULL);
 }
 
+/* Write a record over a committed file in place, as a store writer could. */
+static void overwrite(const char *path, const edr_record_t *rec)
+{
+    chmod(path, 0644);
+    int fd = open(path, O_WRONLY | O_TRUNC);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, rec, sizeof *rec) == (ssize_t)sizeof *rec);
+        close(fd);
+    }
+}
+
+static void write_file(const char *path, const void *buf, size_t n, mode_t mode)
+{
+    chmod(path, 0644);
+    unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, buf, n) == (ssize_t)n);
+        close(fd);
+    }
+}
+
+static off_t file_size(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? st.st_size : -1;
+}
+
+/* The attack: take a sealed LOCKED record, set magic AMBERTMB, clear
+ * LOCKED|AIRBAG and zero the data, without re-signing. Version 2 passed it as
+ * ERASED; the header hash now binds the flags. */
+static edr_record_t sealed, forged;
+static void test_forged_tombstone(void)
+{
+    char dir[256], path[512];
+    test_tmpdir(dir, sizeof dir, "store_forge");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    commit_phase(dir, 1, EDR_PHASE_PRE);
+    edr_record_init(&r, 1, prev);
+    r.flags = EDR_FLAG_FULL | EDR_FLAG_LOCKED | EDR_FLAG_AIRBAG;
+    r.ignition_cycle = 3;
+    r.n_pre = 1;
+    r.pre[0].speed_kmh = 60.0f;
+    r.n_dv = EDR_DV_POINTS;
+    r.dv_kmh[25] = -40.0f;
+    r.max_dv_kmh = -40.0f;
+    edr_record_seal(&r, sk, pk);
+    CHECK(edr_store_commit(dir, &r) == 0);
+    memcpy(prev, r.hash, 32);
+    sealed = r;
+    commit_phase(dir, 2, EDR_PHASE_PRE);
+    commit_phase(dir, 2, EDR_PHASE_FULL);
+    CHECK(verify(dir) == 0);
+    CHECK(edr_store_tombstone(dir, 1, pk) == -EPERM);
+
+    forged = sealed;
+    memcpy(forged.magic, EDR_TOMB_MAGIC, 8);
+    forged.flags &= ~(EDR_FLAG_LOCKED | EDR_FLAG_AIRBAG);
+    memset((uint8_t *)&forged + EDR_HEADER_END, 0, EDR_DATA_END - EDR_HEADER_END);
+    edr_status_t st = edr_record_check(&forged, pk);
+    CHECK_MSG(st == EDR_ERR_HASH, "forged tombstone: %s", edr_status_str(st));
+    CHECK(edr_record_check(&forged, NULL) == EDR_ERR_HASH);
+    forged.flags |= EDR_FLAG_LOCKED;            /* keeping LOCKED is refused too */
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_FIELDS);
+    forged.flags = sealed.flags & ~(EDR_FLAG_LOCKED | EDR_FLAG_AIRBAG);
+
+    /* the same in the store: the event fails, and so the store is corrupt */
+    edr_store_path(dir, 1, EDR_PHASE_FULL, path, sizeof path);
+    overwrite(path, &forged);
+    CHECK(verify(dir) >= 1);
+    CHECK_MSG(fails_at == 1, "forged tombstone reported at %d", fails_at);
+
+    /* a genuine tombstone of an unlocked record verifies, and none of its
+     * header fields can be changed afterwards */
+    edr_store_path(dir, 2, EDR_PHASE_FULL, path, sizeof path);
+    CHECK(edr_store_load(path, &sealed) == EDR_OK);
+    edr_record_tombstone(&sealed);
+    CHECK(edr_record_check(&sealed, pk) == EDR_ERASED);
+    forged = sealed; forged.ignition_cycle ^= 1;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+    forged = sealed; forged.seq = 7;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+    forged = sealed; forged.prev_hash[0] ^= 1;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+    forged = sealed; forged.data_hash[31] ^= 1;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+    forged = sealed; forged.flags |= EDR_FLAG_AIRBAG;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+    forged = sealed; forged.max_dv_kmh = -12.0f;    /* data must stay zero */
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_FIELDS);
+    /* and a sealed record's data is bound through data_hash */
+    CHECK(edr_store_load(path, &forged) == EDR_OK);
+    forged.max_dv_time_ms += 10;
+    CHECK(edr_record_check(&forged, pk) == EDR_ERR_HASH);
+}
+
+/* A phase-1 tombstone with no phase-2 file: edr_store_tombstone() never
+ * leaves one, so the store check fails it. A half-finished erase (phase 2
+ * tombstoned, phase 1 not yet) still verifies. */
+static void test_incomplete_erased(void)
+{
+    char dir[256], path[512];
+    test_tmpdir(dir, sizeof dir, "store_incomplete");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    commit_phase(dir, 1, EDR_PHASE_PRE);
+    commit_phase(dir, 1, EDR_PHASE_FULL);
+    commit_phase(dir, 2, EDR_PHASE_PRE);
+    commit_phase(dir, 3, EDR_PHASE_PRE);
+    CHECK(verify(dir) == 0);
+    CHECK(edr_store_tombstone(dir, 2, pk) == -EPERM);
+
+    edr_store_path(dir, 1, EDR_PHASE_FULL, path, sizeof path);
+    CHECK(edr_store_load(path, &r) == EDR_OK);
+    edr_record_tombstone(&r);
+    overwrite(path, &r);
+    CHECK(verify(dir) == 0);                     /* half-erased: still verifies */
+    CHECK(edr_store_tombstone(dir, 1, pk) == 0); /* erasing again finishes it */
+    CHECK(verify(dir) == 0);
+
+    edr_store_path(dir, 2, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &r) == EDR_OK);
+    edr_record_tombstone(&r);
+    CHECK(edr_record_check(&r, pk) == EDR_ERASED);   /* valid on its own */
+    overwrite(path, &r);
+    CHECK(verify(dir) >= 1);
+    CHECK_MSG(fails_at == 2, "incomplete erase reported at %d", fails_at);
+}
+
+/* .key and pubkey survive a power cut at any point. */
+static void test_key_files(void)
+{
+    char dir[256], keyf[512], tmpf[512], pubf[512], path[512];
+    uint8_t pk2[32], sk2[64], got[32];
+    test_tmpdir(dir, sizeof dir, "store_key");
+    snprintf(keyf, sizeof keyf, "%s/.key", dir);
+    snprintf(tmpf, sizeof tmpf, "%s/.key.tmp", dir);
+    snprintf(pubf, sizeof pubf, "%s/pubkey", dir);
+
+    /* a short .key and no record: nothing was signed with it, start again */
+    write_file(keyf, "short", 5, 0400);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    CHECK(file_size(keyf) == 32);
+    CHECK(access(tmpf, F_OK) != 0);
+    CHECK(edr_pubkey_load(pubf, got) == 0 && memcmp(got, pk, 32) == 0);
+
+    /* a cut before the link() leaves .key.tmp and no .key: a new key, and the
+     * read-only leftover does not get in the way */
+    CHECK(unlink(keyf) == 0);
+    write_file(tmpf, "partial", 7, 0400);
+    CHECK(edr_key_load_or_create(dir, sk2, pk2) == 0);
+    CHECK(file_size(keyf) == 32);
+    CHECK(access(tmpf, F_OK) != 0);
+    CHECK(memcmp(pk2, pk, 32) != 0);
+    CHECK(edr_pubkey_load(pubf, got) == 0 && memcmp(got, pk2, 32) == 0);
+    memcpy(pk, pk2, 32);
+    memcpy(sk, sk2, 64);
+
+    /* a stale pubkey (and a read-only pubkey.tmp left by a cut) is replaced */
+    write_file(pubf, "0123456789abcdef0123456789abcdef", 32, 0444);
+    snprintf(path, sizeof path, "%s/pubkey.tmp", dir);
+    write_file(path, "x", 1, 0444);
+    CHECK(edr_key_load_or_create(dir, sk2, pk2) == 0);
+    CHECK(memcmp(pk2, pk, 32) == 0);             /* same key */
+    CHECK(edr_pubkey_load(pubf, got) == 0 && memcmp(got, pk, 32) == 0);
+    CHECK(access(path, F_OK) != 0);
+
+    /* with a record in the store, a damaged .key is fatal and is kept */
+    memset(prev, 0, 32);
+    commit_phase(dir, 1, EDR_PHASE_PRE);
+    chmod(keyf, 0600);
+    CHECK(truncate(keyf, 10) == 0);
+    CHECK(edr_key_load_or_create(dir, sk2, pk2) == -EBADMSG);
+    CHECK(file_size(keyf) == 10);
+    CHECK(edr_pubkey_load(pubf, got) == 0 && memcmp(got, pk, 32) == 0);
+
+    /* edr_store_write_replace: whole file replaced, no .tmp left behind */
+    CHECK(edr_store_write_replace(dir, "ignition", "7\n", 2) == 0);
+    CHECK(edr_store_write_replace(dir, "ignition", "12\n", 3) == 0);
+    snprintf(path, sizeof path, "%s/ignition", dir);
+    CHECK(file_size(path) == 3);
+    snprintf(path, sizeof path, "%s/ignition.tmp", dir);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(edr_store_write_replace(dir, "a/b", "x", 1) == -EINVAL);
+    CHECK(edr_store_write_replace(dir, "", "x", 1) == -EINVAL);
+}
+
 int main(void)
 {
     char dir[256], path[512];
@@ -184,8 +374,13 @@ int main(void)
     memcpy(prev, r.hash, 32);
     CHECK(edr_store_tombstone(dir, 5, pk) == -EPERM);
     CHECK(edr_store_tombstone(dir, 9, pk) == -ENOENT);
-    /* erasing the newest event: the next event still chains */
+    /* an incomplete event (phase 1 only: power lost mid-crash) stays */
     commit_phase(dir, 6, EDR_PHASE_PRE);
+    CHECK(edr_store_tombstone(dir, 6, pk) == -EPERM);
+    edr_store_path(dir, 6, EDR_PHASE_PRE, path, sizeof path);
+    CHECK(edr_store_load(path, &r) == EDR_OK && edr_record_check(&r, pk) == EDR_OK);
+    /* erasing the newest (complete, unlocked) event: the next event still chains */
+    commit_phase(dir, 6, EDR_PHASE_FULL);
     CHECK(edr_store_tombstone(dir, 6, pk) == 0);
     commit_phase(dir, 7, EDR_PHASE_PRE);
     commit_phase(dir, 7, EDR_PHASE_FULL);
@@ -199,5 +394,9 @@ int main(void)
     CHECK(edr_store_reserve_bytes(dir) == 4 * (off_t)EDR_RECORD_SIZE);
     CHECK(edr_store_scan(dir, seqs, 16) == 7);
     CHECK(verify(dir) == 0);
+
+    test_forged_tombstone();
+    test_incomplete_erased();
+    test_key_files();
     CHECK_DONE();
 }

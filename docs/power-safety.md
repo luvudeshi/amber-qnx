@@ -6,7 +6,7 @@ A crash recorder is most likely to lose power at exactly the moment it is writin
 
 [`edr_store_commit()`](../src/common/edr_store.c) writes one record file in four steps:
 
-1. Write the whole 19,916-byte record to `event_N_<phase>.tmp` (created mode 0444).
+1. Write the whole 19,948-byte record to `event_N_<phase>.tmp` (created mode 0444).
 2. `fsync()` the `.tmp` file. On fs-qnx6 this makes the data durable.
 3. `rename()` the `.tmp` file to `event_N_pre.edr` or `event_N_full.edr`. The rename is atomic: the `.edr` name either does not exist yet or points at the complete file.
 4. `fsync()` the directory, so the rename itself is durable.
@@ -42,13 +42,26 @@ The recorder starts the deadline clock before it freezes the rings, so the deadl
 
 If phase 2 fails after phase 1 has committed, the sequence number is still used up: the next event commits as N+1, and the chain continues from the phase-1 file.
 
+An event left with only its phase-1 file is evidence of a crash during which the power went. Phase 1 is sealed at the 8 km/h trigger, before the event could reach the 25 km/h lock threshold, so such an event may never have been locked. It can never be erased: `edr_store_tombstone()` and edr-mgr refuse it (`EPERM`, logged as `incomplete event`), and a phase-1 tombstone with no phase-2 file fails the boot check.
+
+## Setup files: the key and pubkey
+
+The record commit is not the only write that a power cut can hit. The recorder's first start creates the device key, and every start writes the public key. Both are written so that a cut leaves the old state or the new one, never a torn file ([`edr_store.c`](../src/common/edr_store.c)):
+
+- **`.key` (the signing key seed).** Written to `.key.tmp`, synced, then `link()`ed to `.key`, then `.key.tmp` is removed and the directory synced. `link()` fails rather than replace an existing key, so `.key` is either absent or complete. A leftover `.key.tmp` is ignored and replaced.
+- **A damaged `.key`.** A `.key` that is not exactly 32 bytes cannot come from this protocol. If the store holds no record, nothing was signed with it, so it is replaced with a new key. If the store holds records, the recorder prints a fatal error and stops, and does not make a new key: a new key would make every earlier record fail as `signed by an unknown key`. A missing `.key` is treated as a first start: a new key is made, and earlier records then fail against the new `pubkey`, which the boot check reports.
+- **`pubkey`.** Written as `pubkey.tmp`, synced, then renamed over `pubkey` (no `unlink` first), and the directory synced. A cut leaves the old public key or the new one. It is rewritten only when it differs from the key.
+- **Other small files.** `edr_store_write_replace(dir, name, buf, len)` does the same for any setup file (for the recorder's ignition counter, for example): remove a leftover `<name>.tmp`, write it, sync it, rename it over `<name>`, sync the directory.
+
+`edr-verify -c` removes leftover `.tmp` files, these included.
+
 ## Verify at boot: the only three outcomes
 
 [`edr-verify`](../src/edr-verify/main.c) checks every file in the directory:
 
-- size is exactly one record, magic and version are right, counts are in range,
-- the BLAKE2b hash matches the contents,
-- the EdDSA signature over the hash verifies, with the key pinned from `/data/edr/pubkey`,
+- size is exactly one record, magic and version (3) are right, counts are in range,
+- the BLAKE2b `data_hash` matches the data and the header hash matches the header,
+- the EdDSA signature over the hash verifies, with the key pinned from `/data/edr/pubkey` (with `-K`, a store that holds records but has no key to pin fails),
 - sequence numbers start at 1 with no gaps, every event has a phase-1 file, and a phase-2 file chains to its own phase-1 file,
 - every `prev_hash` matches the previous file's hash.
 
@@ -61,7 +74,9 @@ It then classifies the directory (`-j` gives the token in `outcome`):
 | `full` | full intact | Everything verifies; the newest event has its phase-2 file |
 | `corrupt` | corrupt | Any torn file, wrong size, bad hash, bad signature, wrong key, gap or broken link |
 
-An erased event (a tombstone, see [security.md](security.md)) still verifies, because its signature and its place in the chain are kept.
+An erased event (a tombstone, see [security.md](security.md#erase-by-tombstone)) still verifies, because its header, its signature and its place in the chain are kept. A phase-1 tombstone with no phase-2 file does not: an approved erase never leaves one.
+
+The record format changed to version 3 after the campaigns below (the tombstone now binds the flags). The published campaigns ran on version 2 records, and the evidence disk is provisioned afresh for version 3.
 
 ## Why a raw `sync=mandatory` qnx6 disk for `/data/edr`
 
