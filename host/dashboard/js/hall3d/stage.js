@@ -38,15 +38,21 @@ const LensShader = {
       float r2 = dot(d, d);
       vec2 off = d * r2 * 0.006;
       vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
-      // grade: a gentle S-curve and a touch of saturation, then the vignette
+      // the high-speed strobes fire: an over-exposure of the whole plate, highlights first
+      float fl = clamp(uFlash, 0.0, 1.0);
+      c = 1.0 - (1.0 - c) * (1.0 - 0.62 * fl);
+      // grade, as a print film would: lifted, slightly cool blacks; warm, rolled-off highlights;
+      // a gentle S-curve and a touch of saturation, then the vignette
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c = mix(vec3(l), c, 1.08);
       c = clamp(c, 0.0, 1.0);
-      c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
+      c = mix(c, c * c * (3.0 - 2.0 * c), 0.24);
+      vec3 shadowTint = vec3(0.985, 1.0, 1.03), highTint = vec3(1.025, 1.0, 0.965);
+      c *= mix(shadowTint, highTint, smoothstep(0.15, 0.75, l));
+      c = 0.012 + c * 0.988;
       c *= 1.0 - uVignette * smoothstep(0.06, 0.62, r2 * 1.6);
       float n = hash(vUv * uRes + fract(uTime * 7.13) * 100.0) - 0.5;
       c += n * uGrain * (1.0 - 0.6 * dot(c, vec3(0.33)));
-      c = mix(c, vec3(1.0), clamp(uFlash, 0.0, 1.0));
       gl_FragColor = vec4(c, 1.0);
     }`,
 };
@@ -239,13 +245,13 @@ export class Stage {
   buildHall({ fd, fn, fa }) {
     const S = this.scene;
     // polished concrete: the worn-floor PBR set, sealed (lower roughness) and mirrored
-    const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.42, envMapIntensity: 0.32, metalness: 0, color: new THREE.Color('#7E7C77') });
+    const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.5, envMapIntensity: 0.32, metalness: 0, color: new THREE.Color('#74726D') });
     const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, tReflDepth: { value: this.mirror.rt.depthTexture }, uReflMat: { value: this.mirror.matrix }, uReflInv: { value: this.mirror.inv }, uReflOn: { value: 1 }, uBlurX: { value: 0 }, uReflTexel: { value: new THREE.Vector2(1 / 16, 1 / 16) } };
     floorMat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, refl);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform sampler2D tReflDepth; uniform mat4 uReflMat; uniform mat4 uReflInv; uniform float uReflOn; uniform float uBlurX; uniform vec2 uReflTexel;')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform sampler2D tReflDepth; uniform mat4 uReflMat; uniform mat4 uReflInv; uniform float uReflOn; uniform float uBlurX; uniform vec2 uReflTexel;\nfloat vhash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(vhash(i), vhash(i + vec2(1.0, 0.0)), f.x), mix(vhash(i + vec2(0.0, 1.0)), vhash(i + 1.0), f.x), f.y); }')
         // motion blur of the concrete along the direction of travel (an exposure, not a filter on the car)
         .replace('#include <map_fragment>', `
           #ifdef USE_MAP
@@ -256,6 +262,20 @@ export class Stage {
               sampledDiffuseColor /= 8.0;
             } else sampledDiffuseColor = texture2D(map, vMapUv);
             diffuseColor *= sampledDiffuseColor;
+          #endif`)
+        // sealed concrete is never evenly polished: broad patches of duller and glossier seal
+        // (a few metres across, they scroll with the floor), and two worn, rubber-darkened,
+        // burnished lanes where every test car's tyres have run
+        .replace('#include <roughnessmap_fragment>', `
+          #include <roughnessmap_fragment>
+          #ifdef USE_MAP
+          {
+            vec2 wq = vMapUv;
+            float blot = vnoise(wq * 0.9) * 0.6 + vnoise(wq * 3.1 + 7.3) * 0.3 + vnoise(wq * 11.0 + 2.1) * 0.1;
+            float lane = exp(-pow((abs(vWPos.x) - 0.78) / 0.24, 2.0));
+            roughnessFactor = clamp(roughnessFactor * mix(0.72, 1.32, blot) - lane * 0.12, 0.18, 0.95);
+            diffuseColor.rgb *= mix(1.0, 0.86, lane) * mix(0.93, 1.05, blot);
+          }
           #endif`)
         .replace('#include <opaque_fragment>', `
           if (uReflOn > 0.5) {
@@ -409,6 +429,8 @@ export class Stage {
     key.shadow.radius = 5;
     key.shadow.blurSamples = 12;
     rig.add(key, key.target);
+    this.keyColor = key.color.clone();
+    this.strobeColor = new THREE.Color('#EEF4FF');
     // floods high on both sides, raking the flanks (the long highlight lines in the
     // clearcoat come from the matching softboxes in the studio environment)
     this.floods = [];
@@ -489,7 +511,11 @@ export class Stage {
     this.floorRefl.uReflOn.value = this.mirror.enabled ? 1 : 0;
     this.bloom.enabled = true;
     this.smaa.enabled = q >= 1;
-    const ms = q >= 1 ? 2048 : 1024;
+    // crisper contact shadows as the budget allows: a 4k map at the top, a wider filter
+    // at the bottom where the texels are big (the PCF kernel stands in for an area light)
+    const ms = q >= 3 ? 4096 : q >= 1 ? 2048 : 1024;
+    this.key.shadow.radius = q >= 3 ? 6 : q >= 2 ? 4.5 : 3.5;
+    this.key.shadow.bias = q >= 3 ? -0.00015 : -0.00025;
     if (this.key.shadow.mapSize.x !== ms) {
       this.key.shadow.mapSize.set(ms, ms);
       this.key.shadow.map?.dispose(); this.key.shadow.map = null;
@@ -546,7 +572,19 @@ export class Stage {
   render() {
     const r = this.renderer;
     r.shadowMap.needsUpdate = true;
+    // the high-speed camera strobes: when the lens flash fires (index.js sets uFlash at time
+    // zero), the HMI banks over the impact zone and the key go to full power for that moment,
+    // cold and hard, so the flash lights the scene rather than only whitening the picture
+    const f = Math.max(0, Math.min(1, this.lens.uniforms.uFlash.value || 0));
+    const key = this.key, iz = this.izSpot;
+    const k0 = key.intensity, i0 = iz.intensity;
+    if (f > 0.001) {
+      key.intensity = k0 * (1 + 2.2 * f);
+      key.color.copy(this.keyColor).lerp(this.strobeColor, f);
+      iz.intensity = i0 + 260 * f;
+    }
     if (this.mirror.enabled) this.mirror.render(this.scene, this.camera);
     this.composer.render();
+    if (f > 0.001) { key.intensity = k0; key.color.copy(this.keyColor); iz.intensity = i0; }
   }
 }
