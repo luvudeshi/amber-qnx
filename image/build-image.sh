@@ -159,6 +159,11 @@ if [ "$SECPOL" != no ]; then
         "awk '/secpolpush/{if(!p)p=NR} /slm -V|startup.sh/{if(!s)s=NR} END{exit !(p && s && p<s)}' '$B/ifs.build'"
 fi
 if [ "$SECPOL" = open ] || [ "$SECPOL" = develop ]; then
+    # data.build keeps the first entry for a path: ours must be root-only
+    check "/data/var/secpol is root-only (0755)" \
+        "awk '/^\\[[^]]*\\] *var\\/secpol\$/{if(!n++)f=(\$0 ~ /dperms=0755/)} END{exit !f}' '$B/data.build'"
+    check "secpolgenerate config is root-only (0644)" \
+        "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{if(!n++)f=(\$0 ~ /perms=0644/)} END{exit !f}' '$B/data.build'"
     for t in sim_t edr_t edrmgr_t edrmgr_run_t infot_t investigator_t edrmaint_t; do
         check "secpolgenerate config restricts $t" \
             "awk '/^\\[[^]]*\\] *var\\/secpol\\/config/{n++} n==1 && /^type $t restricted/{f=1} END{exit !f}' '$B/data.build'"

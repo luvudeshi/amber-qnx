@@ -97,7 +97,7 @@ on -T infot_t        -u 1000:1000 cat /dev/edr/list              # EPERM: no edr
 ```
 
 To change the config or policy without rebuilding (a rebuild wipes `/data`):
-1. Edit `/data/var/secpol/config` (mode 666) on the target, and/or compile the policy in the container (`secpolcompile -o secpol.bin amber.pol`) and copy it over `/data/var/secpol/secpol.bin`.
+1. As root, edit `/data/var/secpol/config` on the target, and/or compile the policy in the container (`secpolcompile -o secpol.bin amber.pol`) and copy it over `/data/var/secpol/secpol.bin`. Both are root-only (directory 0755, config 0644). `mkqnximage`'s own default is 0777/0666, which would let any local user, the decoy included, rewrite the policy that `secpolgenerate` loads at the next boot (for example mark `infot_t` unrestricted), so `data_files.amber` overrides it.
 2. Run `sync` on the target. `/data` is a Power-Safe filesystem and killing QEMU is a power cut: files that were not synced roll back to the last committed snapshot (the recorder fsyncs its records, `scp` does not).
 3. Reboot.
 
