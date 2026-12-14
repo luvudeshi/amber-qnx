@@ -126,7 +126,7 @@ The recorder itself also removes `.tmp` leftovers when it starts, then continues
 | [`host/server.mjs`](../host/server.mjs) | Node server, no dependencies. Relays telemetry to the browser (Server-Sent Events), forwards scenario commands, runs `edr-verify -j` on the target over ssh (or locally), runs the AI reader, reads the decoy's slog2 lines. |
 | [`host/dashboard/`](../host/dashboard/) | The browser UI: live view of the car, sealed-record shelf, investigation sheet, tamper attempts. |
 | [`host/edr-reader/`](../host/edr-reader/) | The AI reader, see [ai-reader.md](ai-reader.md). |
-| [`host/qemu/`](../host/qemu/) | Boot the image (`run.sh`), run commands on it (`target.sh`), plug-pull harness (`plug-pull.sh`). |
+| [`host/qemu/`](../host/qemu/) | Boot the image (`run.sh`), run commands on it (`target.sh`), plug-pull harness (`plug-pull.sh`), campaign driver (`campaign.sh`). |
 | [`host/plug-pull/`](../host/plug-pull/) | Scoring of one power-cut run (`score.py`) and of a campaign (`campaign.py`). |
 | [`tools/mkrecords.c`](../tools/mkrecords.c) | Runs scenarios offline through the real recorder code and writes sealed records, for developing the dashboard and the reader without a target. |
 

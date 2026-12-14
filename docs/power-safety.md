@@ -93,13 +93,32 @@ The harness simulates pulling the plug in the middle of a crash:
 
 `host/qemu/test-plug-pull.sh` checks the harness itself in dry-run mode (it never signals a process).
 
-<!-- TODO(integrate): document host/qemu/campaign.sh once it lands: its exact command line (number of runs, vm dir), what it boots, which disk it uses, and that results go to docs/evidence/plug-pull-<N>/ (verdicts.txt and the summary). -->
+[`host/qemu/campaign.sh`](../host/qemu/campaign.sh) runs a whole campaign on the VM in `build/vm`, with the evidence on the raw disk (`/dev/hd1`, qnx6, mounted `sync=mandatory,icheck=enable`):
+
+```
+host/qemu/campaign.sh -n 50 --provision
+```
+
+- `-n` is the number of runs. `--seed` makes the kill delays repeat: run *i* passes `--seed` plus *i* to `plug-pull.sh`.
+- `--provision` formats a fresh evidence disk before run 1. Without it, the campaign continues the record chain already on the disk.
+- `--scenario rear_end` uses the rear-end crash instead of the frontal one. `--dry-run` checks the whole pipeline without a cut.
+- Each run boots fresh, waits until the recorder is armed, starts the crash, lets `plug-pull.sh` cut the power, boots again, copies `/data/edr` out over ssh, and scores the copy with `score.py`.
+- The chain grows across runs, so a run whose new record left nothing on the disk would look like the previous run's record to `score.py`. The driver reads the newest seq on the disk before each crash. If no file of the new seq survived, it scores the run as absent, unless `score.py` finds the chain corrupt.
+- A boot that hangs is tried once more, then counted as a harness error, never as a verdict. A disk that will not mount after a cut counts as corrupt and stops the campaign.
+- Results go to `build/plug-pull/<stamp>/`. The published scorecards are in `docs/evidence/plug-pull-<N>/`: `summary.txt`, `verdicts.txt`, `runs.csv` and `meta.json`.
 
 ## Results
 
-<!-- TODO(integrate): fill in from docs/evidence/plug-pull-<N>/ once a campaign has run on the raw sync=mandatory disk. Counts only: runs, corrupt (must be 0), absent, pre-only, full, phase-1 on time / late / none. Link the evidence directory. No timings, no kill delays per run, no boot times. -->
+Both campaigns ran on the raw `sync=mandatory` disk, each starting from a freshly formatted disk, with a frontal crash.
 
-No campaign result is claimed here yet.
+| Campaign | Runs | Corrupt | Absent | Pre-only | Full | Phase-1 on time | Late | None | Harness errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [plug-pull-20](evidence/plug-pull-20/) | 20 | 0 | 0 | 5 | 15 | 15 | 0 | 5 | 0 |
+| [plug-pull-50](evidence/plug-pull-50/) | 50 | 0 | 0 | 14 | 36 | 39 | 0 | 11 | 0 |
+
+- After every one of the 70 cuts, the disk passed `chkqnx6fs` and mounted, and `edr-verify` accepted every record in the chain.
+- Each record was either whole or not there at all. No run ended with a torn or rejected file.
+- **Phase-1 none** does not mean a late or missing record. `score.py` reads the phase-1 result from `commit.log`, which the recorder appends without an `fsync`, so a cut can take its newest line. All 16 runs counted as none are pre-only runs where the phase-1 record survived, and in every run of both campaigns the recorder had printed "commit within deadline" on the serial console before the cut (the `phase1_console` column of `runs.csv`).
 
 ## Limits
 

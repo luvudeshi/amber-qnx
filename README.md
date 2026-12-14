@@ -172,7 +172,13 @@ AMBER_TEL=127.0.0.1:5600 AMBER_HTTP=8600 AMBER_VERIFY="build/host/edr-verify -d 
 
 The power-cut test kills QEMU (`kill -9`) at a random moment between 0 and 400 ms after the recorder prints `CRASH_START`, boots again and scores the record directory as absent, pre-only, full or corrupt. The pieces are `host/qemu/plug-pull.sh` (watch the serial log, wait, kill), `host/plug-pull/score.py` (one run) and `host/plug-pull/campaign.py` (totals). How it works: [docs/power-safety.md](docs/power-safety.md#the-plug-pull-campaign).
 
-<!-- TODO(integrate): add the one command that runs a campaign (host/qemu/campaign.sh with its arguments), where results go (docs/evidence/plug-pull-<N>/), and a one-line summary of the latest result as counts only (runs, corrupt = 0, absent / pre-only / full, phase-1 on time). No timings. -->
+Run a whole campaign on the VM (fresh evidence disk, 50 cuts, results in `build/plug-pull/<stamp>/`):
+
+```bash
+host/qemu/campaign.sh -n 50 --provision
+```
+
+Latest result, on the raw `sync=mandatory` disk: 50 runs, 0 corrupt, 0 absent, 14 pre-only, 36 full, 0 phase-1 commits late. The scorecards are in [docs/evidence/plug-pull-50](docs/evidence/plug-pull-50/) and [docs/evidence/plug-pull-20](docs/evidence/plug-pull-20/).
 
 ## Repository layout
 
