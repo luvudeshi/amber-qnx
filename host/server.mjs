@@ -8,6 +8,9 @@
  *   - forwards scenario commands                         (POST /api/scenario)
  *   - lists and verifies stored records with the native edr-verify -j,
  *     run on the target over ssh or locally            (GET /api/records)
+ *   - writes a cited AI reconstruction of one record with
+ *     host/edr-reader (local Ollama)                     (GET /api/report?seq=N)
+ *   - reads decoy tamper attempts from the target log  (GET /api/security)
  *   - serves the dashboard                               (GET /)
  *
  * Environment:
@@ -15,6 +18,9 @@
  *   AMBER_HTTP=port          dashboard port          (default 8563)
  *   AMBER_VERIFY="cmd ..."   command printing edr-verify JSON
  *                            (default: edr-verify on the QEMU target via host/qemu/target.sh)
+ *   AMBER_SECURITY_CMD="cmd"  shell command printing decoy log lines
+ *                            (default: slog2info on the QEMU target, only when
+ *                            AMBER_VERIFY is not set)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -29,8 +35,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.join(HERE, 'dashboard');
 const [TEL_HOST, TEL_PORT] = (process.env.AMBER_TEL || '127.0.0.1:5555').split(':');
 const HTTP_PORT = Number(process.env.AMBER_HTTP || 8563);
-const VERIFY = process.env.AMBER_VERIFY ||
-  `${path.join(HERE, 'qemu', 'target.sh')} ssh /data/bin/edr-verify -d /data/edr -j`;
+const TARGET_SH = path.join(HERE, 'qemu', 'target.sh');
+const VERIFY = process.env.AMBER_VERIFY || `${TARGET_SH} ssh /data/bin/edr-verify -d /data/edr -j`;
+const READER = path.join(HERE, 'edr-reader', 'reader.mjs');
+const SECURITY_CMD = process.env.AMBER_SECURITY_CMD || null;
+const SECURITY_ON_TARGET = !process.env.AMBER_VERIFY;
 
 /* ---------------- telemetry link ---------------- */
 const clients = new Set();
@@ -95,8 +104,71 @@ function runVerify() {
   });
 }
 
+/* ---------------- AI reconstruction ---------------- */
+// One reader run per record at a time; a second request for the same record
+// waits for the first. The reader verifies the record itself and refuses
+// (exit 2, JSON with refused: true) when integrity fails.
+const reports = new Map();
+function runReader(seq) {
+  if (reports.has(seq)) return reports.get(seq);
+  const p = new Promise((resolve) => {
+    execFile(process.execPath, [READER, '--json', '--seq', String(seq), '--verify-cmd', VERIFY],
+      { cwd: process.cwd(), timeout: 240000, maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
+        const text = stdout.toString().trim();
+        try {
+          resolve({ ok: true, ...JSON.parse(text) });
+        } catch {
+          const why = (stderr.toString().trim() || err?.message || 'no output').replace(/^edr-reader:\s*/, '');
+          resolve({ ok: false, error: why.slice(0, 400), timedOut: !!err?.killed });
+        }
+      });
+  }).finally(() => reports.delete(seq));
+  reports.set(seq, p);
+  return p;
+}
+
+/* ---------------- tamper attempts (decoy app on the target) ---------------- */
+// Lines look like: "... decoy: unlink /data/edr/event_000001.edr -> EPERM (blocked)"
+const BLOCKED = /\b(EPERM|EACCES|EROFS|ENOTSUP|EBUSY|denied|blocked|refused)\b/i;
+function parseDecoy(text) {
+  const attempts = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const m = line.match(/decoy:\s*(.+?)\s*->\s*(.+)$/i);
+    if (!m) continue;
+    const [action, ...rest] = m[1].split(/\s+/);
+    const time = (line.match(/\b(\d{1,2}:\d{2}:\d{2})(?:\.\d+)?\b/) || [])[1] || null;
+    attempts.push({ action, target: rest.join(' '), result: m[2], blocked: BLOCKED.test(m[2]), time, line: line.slice(0, 300) });
+  }
+  return attempts.reverse();                       // newest first
+}
+function readSecurity() {
+  return new Promise((resolve) => {
+    let cmd, args, source;
+    if (SECURITY_CMD) { cmd = '/bin/sh'; args = ['-c', SECURITY_CMD]; source = 'command'; }
+    else if (SECURITY_ON_TARGET) {
+      cmd = TARGET_SH; args = ['ssh', 'slog2info 2>/dev/null | grep -i decoy | tail -40']; source = 'target';
+    } else {
+      resolve({ ok: true, available: false, source: 'none', attempts: [] });
+      return;
+    }
+    execFile(cmd, args, { timeout: 15000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+      const text = stdout.toString();
+      // grep exits 1 when nothing matched: that is "no attempts", not an error
+      if (err && !text.trim() && (err.killed || err.code !== 1 || stderr.toString().trim())) {
+        resolve({ ok: false, available: true, source, error: (stderr.toString().trim() || err.message).slice(0, 300) });
+        return;
+      }
+      resolve({ ok: true, available: true, source, attempts: parseDecoy(text) });
+    });
+  });
+}
+
 /* ---------------- http ---------------- */
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const TYPES = {
+  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain',
+};
 const SCENARIOS = new Set(['idle', 'highway', 'hard-brake', 'rear-end', 'frontal', 'pothole']);
 
 function readBody(req) {
@@ -135,13 +207,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === '/api/report') {
+    const seq = Number(url.searchParams.get('seq'));
+    if (!Number.isInteger(seq) || seq < 1) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'seq must be a positive integer' })); return; }
+    const r = await runReader(seq);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(r));
+    return;
+  }
+
+  if (url.pathname === '/api/security') {
+    const r = await readSecurity();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(r));
+    return;
+  }
+
   // static files
   let p = url.pathname === '/' ? '/index.html' : url.pathname;
   const file = path.normalize(path.join(STATIC, p));
   if (!file.startsWith(STATIC + path.sep)) { res.writeHead(403).end(); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404).end('not found'); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' }).end(data);
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }).end(data);
   });
 });
 
@@ -151,4 +237,5 @@ connect();
 server.listen(HTTP_PORT, '127.0.0.1', () => {
   console.log(`Amber dashboard: http://127.0.0.1:${HTTP_PORT}/`);
   console.log(`records via: ${VERIFY}`);
+  console.log(`tamper log via: ${SECURITY_CMD || (SECURITY_ON_TARGET ? 'slog2info on the target' : 'none (local records)')}`);
 });

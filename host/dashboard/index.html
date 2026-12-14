@@ -3,81 +3,159 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Amber — crash recorder on QNX</title>
+<title>Amber: crash event data recorder on QNX</title>
+<meta name="color-scheme" content="light">
 <link rel="stylesheet" href="style.css">
+<link rel="icon" href="target.svg" type="image/svg+xml">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="dot"></span>AMBER <small>event data recorder · QNX 8.0</small></div>
-  <div class="status">
-    <span id="link" class="pill off">target offline</span>
-    <span id="plat" class="pill">—</span>
-    <span id="rstate" class="pill big">—</span>
+<a class="skip" href="#programme">Skip to the test controls</a>
+
+<header class="masthead">
+  <div class="brand">
+    <svg class="target" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#F2C200"/><path d="M16 1a15 15 0 0 1 15 15H16zM16 31A15 15 0 0 1 1 16h15z" fill="#24272C"/><circle cx="16" cy="16" r="15" fill="none" stroke="#24272C" stroke-width="2"/></svg>
+    <span class="wordmark">Amber</span>
+    <span class="tagline">Crash event data recorder</span>
+  </div>
+  <div class="conn" role="status" aria-live="polite">
+    <span id="link" class="link" data-state="wait"><i aria-hidden="true"></i><span>Connecting to the dashboard server</span></span>
+    <span id="plat" class="plat" hidden></span>
   </div>
 </header>
 
 <main>
-  <section class="panel car">
-    <h2>Vehicle</h2>
-    <div class="speed"><span id="speed">0</span><small>km/h</small></div>
-    <div class="grid2">
-      <div><label>Longitudinal</label><b id="ax">0.00 g</b></div>
-      <div><label>Lateral</label><b id="ay">0.00 g</b></div>
-      <div><label>Throttle</label><b id="thr">0 %</b></div>
-      <div><label>Steering</label><b id="steer">0°</b></div>
-    </div>
-    <div class="lamps">
-      <span id="l-brake" class="lamp">BRAKE</span>
-      <span id="l-abs" class="lamp">ABS</span>
-      <span id="l-belt" class="lamp">BELT</span>
-    </div>
-    <h2>Scenario <small id="scn">—</small></h2>
-    <div class="scenarios">
-      <button data-s="highway">Highway cruise</button>
-      <button data-s="hard-brake">Emergency brake</button>
-      <button data-s="pothole">Pothole</button>
-      <button data-s="rear-end" class="crash">Rear-end crash</button>
-      <button data-s="frontal" class="crash">Frontal crash</button>
-      <button data-s="idle">Park</button>
-    </div>
-    <p class="hint">Braking and potholes must <em>not</em> trigger a record. Crashes must.</p>
-  </section>
-
-  <section class="panel live">
-    <h2>Live signals <small>last 10 s · 20 Hz</small></h2>
-    <canvas id="c-speed" height="150"></canvas>
-    <canvas id="c-accel" height="150"></canvas>
-  </section>
-
-  <section class="panel rec">
-    <h2>Recorder</h2>
-    <ol class="states">
-      <li data-st="1">ARMED<small>5 s pre-crash buffer</small></li>
-      <li data-st="2">CAPTURING<small>ΔV to 250 ms</small></li>
-      <li data-st="3">COMMITTING<small>Power-Safe fs</small></li>
-    </ol>
-    <div class="grid2 counters">
-      <div><label>Events</label><b id="events">0</b></div>
-      <div><label>Last record</label><b id="lastseq">—</b></div>
-      <div><label>Commits within 150 ms deadline</label><b id="ontime">0</b></div>
-      <div><label>Late / failed</label><b id="late">0 / 0</b></div>
-      <div><label>Samples recorded</label><b id="seen">0</b></div>
-      <div><label>Recorder heartbeat</label><b id="hb">—</b></div>
-    </div>
-  </section>
-
-  <section class="panel records">
-    <h2>Stored records <small id="rmeta"></small> <button id="refresh">Verify now</button></h2>
-    <div class="rwrap">
-      <table id="rtable"><thead><tr><th>#</th><th>Integrity</th><th>Max ΔV</th><th>Flags</th></tr></thead><tbody></tbody></table>
-      <div class="detail">
-        <div id="rinfo" class="rinfo">Select a record.</div>
-        <canvas id="c-pre" height="170"></canvas>
-        <canvas id="c-dv" height="170"></canvas>
+  <!-- The test hall: the one place the page is loud -->
+  <section class="hall" aria-label="Test hall: live view of the vehicle">
+    <canvas id="hall" aria-hidden="true"></canvas>
+    <div class="hall-ui">
+      <div class="hall-top">
+        <div class="test-id">
+          <p id="scn-name" class="scn-name">Waiting for the vehicle</p>
+          <p id="scn-clock" class="scn-clock"></p>
+        </div>
+        <ol id="rec-track" class="rec-track" aria-label="Recorder">
+          <li data-st="1"><span>Armed</span></li>
+          <li data-st="2"><span>Capturing</span></li>
+          <li data-st="3"><span>Sealing</span></li>
+        </ol>
+      </div>
+      <div id="hall-note" class="hall-note" role="status" aria-live="polite" hidden></div>
+      <div id="slowmo" class="slowmo" hidden aria-hidden="true">
+        <p class="slowmo-clock"><span id="slowmo-ms">+0</span><small> ms</small></p>
+        <p class="slowmo-sub">after time zero, slowed 10 times</p>
+      </div>
+      <div class="hall-readout">
+        <p class="speed"><span id="speed">0</span><span class="unit">km/h</span></p>
+        <div class="dyn">
+          <p><span id="ax" class="num">0.00 g</span> <span class="lbl" id="ax-lbl">along the car</span></p>
+          <p><span id="ay" class="num">0.00 g</span> <span class="lbl">sideways</span></p>
+          <p><span id="steer" class="num">0°</span> <span class="lbl">steering</span></p>
+          <ul class="lamps" aria-label="Vehicle indicators">
+            <li id="l-brake">Brake off</li>
+            <li id="l-abs">ABS idle</li>
+            <li id="l-belt">Belt buckled</li>
+          </ul>
+        </div>
       </div>
     </div>
   </section>
+
+  <div class="bench">
+    <section id="programme" class="programme" aria-labelledby="programme-h">
+      <h2 id="programme-h">Test programme</h2>
+      <p class="lede">Only real crashes should be recorded. Run the tests and watch the recorder tell them apart.</p>
+      <div class="tests" role="group" aria-label="Scenarios">
+        <button type="button" data-s="highway"><b>Drive on highway</b><span>Cruise at 100 km/h. Nothing to record.</span></button>
+        <button type="button" data-s="hard-brake"><b>Emergency stop</b><span>Brake hard from 80 km/h. Must not record.</span></button>
+        <button type="button" data-s="pothole"><b>Hit a pothole</b><span>A sharp jolt at 60 km/h. Must not record.</span></button>
+        <button type="button" data-s="rear-end" class="crash"><b>Rear-end crash</b><span>Brake from 50 km/h into a stopped car, driver unbelted. Records.</span></button>
+        <button type="button" data-s="frontal" class="crash"><b>Frontal crash</b><span>Swerve and brake from 90 km/h into a barrier. Records, airbag fires, record locks.</span></button>
+        <button type="button" data-s="idle"><b>Park</b><span>Bring the car to rest.</span></button>
+      </div>
+      <p id="prog-msg" class="prog-msg" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="traces" aria-labelledby="traces-h">
+      <h2 id="traces-h">Live traces</h2>
+      <p class="lede">Last 10 seconds, sampled 20 times a second. Shaded where the brake is on.</p>
+      <figure class="chart-group" id="live-group">
+        <div class="chart" data-chart="live-speed"><canvas aria-label="Speed over the last 10 seconds" role="img"></canvas></div>
+        <div class="chart" data-chart="live-ax"><canvas aria-label="Longitudinal acceleration over the last 10 seconds" role="img"></canvas></div>
+        <div class="chart-key"><span class="key-line" style="--c:var(--s-speed)"></span>Speed, km/h <span class="key-line" style="--c:var(--s-accel)"></span>Acceleration along the car, g <span class="key-band"></span>Brake on</div>
+        <details class="table-twin" id="live-table"><summary>Show as table</summary><div></div></details>
+      </figure>
+      <dl class="counters" aria-label="Recorder counters">
+        <div><dt>Crashes recorded</dt><dd id="c-events">0</dd></div>
+        <div><dt>Sealed within the 150 ms deadline</dt><dd id="c-ontime">0</dd></div>
+        <div><dt>Late or failed</dt><dd id="c-late">0</dd></div>
+        <div><dt>Samples watched</dt><dd id="c-seen">0</dd></div>
+      </dl>
+      <p id="rec-health" class="rec-health"></p>
+    </section>
+  </div>
+
+  <section class="shelf-wrap" aria-labelledby="shelf-h">
+    <div class="shelf-head">
+      <div>
+        <h2 id="shelf-h">Sealed records</h2>
+        <p id="shelf-sum" class="lede">Reading records</p>
+      </div>
+      <button type="button" id="recheck" class="quiet">Check records again</button>
+    </div>
+    <div class="shelf-scroll">
+      <ol id="shelf" class="shelf" aria-label="Records, oldest first"></ol>
+    </div>
+    <p id="shelf-empty" class="empty" hidden>No crashes recorded yet. Run a crash test to see a record sealed.</p>
+
+    <article id="inv" class="inv" hidden aria-live="polite">
+      <header class="inv-head">
+        <h3 id="inv-title">Record</h3>
+        <p id="inv-verdict" class="verdict"></p>
+      </header>
+      <div class="inv-body">
+        <dl id="inv-facts" class="facts"></dl>
+        <div class="inv-main">
+        <div class="inv-charts">
+          <figure class="chart-group" id="pre-group">
+            <figcaption>The 5 seconds before time zero</figcaption>
+            <div class="chart" data-chart="pre-speed"><canvas role="img" aria-label="Speed before the crash"></canvas></div>
+            <div class="chart" data-chart="pre-steer"><canvas role="img" aria-label="Steering before the crash"></canvas></div>
+            <div class="chart-key"><span class="key-line" style="--c:var(--s-speed)"></span>Speed, km/h <span class="key-line" style="--c:var(--s-steer)"></span>Steering, degrees left <span class="key-band"></span>Brake on</div>
+            <details class="table-twin" id="pre-table"><summary>Show as table</summary><div></div></details>
+          </figure>
+          <figure class="chart-group" id="dv-group">
+            <figcaption>Change in speed during the crash (delta-V)</figcaption>
+            <div class="chart tall" data-chart="dv"><canvas role="img" aria-label="Delta-V over the 250 ms after time zero"></canvas></div>
+            <details class="table-twin" id="dv-table"><summary>Show as table</summary><div></div></details>
+          </figure>
+        </div>
+      <section class="ai" aria-labelledby="ai-h">
+        <div class="ai-head">
+          <div>
+            <h3 id="ai-h">Reconstruction</h3>
+            <p class="lede">A local model (qwen2.5:3b) writes what the data shows. Every sentence must cite the record; a checker removes any that don't hold up.</p>
+          </div>
+          <button type="button" id="ai-run">Reconstruct with AI</button>
+        </div>
+        <div id="ai-out" class="ai-out"></div>
+      </section>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="tamper" aria-labelledby="tamper-h">
+    <h2 id="tamper-h">Tamper attempts</h2>
+    <p class="lede">An untrusted infotainment app on the QNX target keeps trying to change or delete records. Every attempt it logs shows here, newest first.</p>
+    <ol id="tamper-list" class="tamper-list"></ol>
+    <p id="tamper-empty" class="empty"></p>
+  </section>
 </main>
-<script src="app.js"></script>
+
+<footer class="foot">
+  <p>Amber records to US 49 CFR Part 563: 5 seconds before a crash, 250 ms of delta-V after it, signed and hash-chained so any change shows.</p>
+</footer>
+
+<script type="module" src="js/main.js"></script>
 </body>
 </html>

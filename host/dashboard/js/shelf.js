@@ -1,0 +1,281 @@
+/* The amber shelf (every sealed record as a resin block, linked by its hash
+ * chain) and the investigation sheet for the selected record.
+ * SPDX-License-Identifier: Apache-2.0 */
+import { $, h, hashFrag, groupHex, minus, reducedMotion } from './util.js';
+import { renderBlock, BLOCK } from './resin.js';
+import { renderStillFrame, zeroIndex } from './scene.js';
+import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
+
+const ZERO = '0'.repeat(64);
+const thumbs = new Map();                     // record hash -> 4:3 canvas of the frozen frame
+
+export function keepThumb(rec, canvas) {
+  thumbs.set(rec.hash, canvas);
+  try { sessionStorage.setItem(`amber-frame-${rec.hash}`, canvas.toDataURL('image/jpeg', 0.82)); } catch {}
+}
+function thumbFor(rec, done) {
+  if (thumbs.has(rec.hash)) return thumbs.get(rec.hash);
+  let url = null;
+  try { url = sessionStorage.getItem(`amber-frame-${rec.hash}`); } catch {}
+  if (url) {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      c.getContext('2d').drawImage(img, 0, 0);
+      thumbs.set(rec.hash, c);
+      done();
+    };
+    img.src = url;
+    return null;
+  }
+  if (!rec.pre) return null;
+  const c = renderStillFrame(rec);
+  thumbs.set(rec.hash, c);
+  return c;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+export class Shelf {
+  constructor({ onSelect }) {
+    this.list = $('shelf');
+    this.onSelect = onSelect;
+    this.records = [];
+    this.selected = null;
+    this.landing = null;
+  }
+
+  set(d) {
+    this.data = d;
+    this.records = d.records || [];
+    this.render();
+  }
+
+  summary() {
+    const d = this.data;
+    const el = $('shelf-sum');
+    el.classList.remove('bad');
+    if (!d) { el.textContent = 'Reading records'; return; }
+    if (!d.ok) {
+      el.textContent = `Can't read the records: ${d.error || 'no answer'}. Check that the QNX target is running (host/qemu/run.sh), then check again.`;
+      el.classList.add('bad');
+      return;
+    }
+    const n = this.records.length;
+    const bad = this.records.filter((r) => !r.ok).length;
+    const parts = [];
+    if (!n) parts.push('Nothing recorded yet.');
+    else if (!bad) parts.push(`${plural(n, 'record', 'records')}, every signature and chain link verified.`);
+    else parts.push(`${plural(n, 'record', 'records')}. ${plural(bad, 'record fails', 'records fail')} verification.`);
+    if (d.key_pinned) parts.push('Signing key pinned.');
+    if (d.tmp_removed) parts.push(`${plural(d.tmp_removed, 'interrupted write was', 'interrupted writes were')} cleaned up.`);
+    el.textContent = parts.join(' ');
+  }
+
+  render() {
+    this.summary();
+    const recs = this.records;
+    $('shelf-empty').hidden = !!recs.length || !this.data?.ok;
+    const items = [];
+    recs.forEach((r, i) => {
+      const prev = recs[i - 1];
+      const linked = i === 0 ? r.prev_hash === ZERO || !r.prev_hash : prev && prev.hash === r.prev_hash;
+      items.push(this.chain(r, linked, i === 0));
+      items.push(this.block(r));
+    });
+    this.list.replaceChildren(...items);
+  }
+
+  chain(r, linked, first) {
+    const li = h('li', { class: `chain${linked ? '' : ' broken'}`, 'aria-hidden': 'true' });
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 54 24');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const stroke = linked ? '#5B6068' : '#B3261E';
+    // two interlocking links; a broken chain has a gap
+    svg.innerHTML = linked
+      ? `<rect x="2" y="6" width="28" height="12" rx="6" fill="none" stroke="${stroke}" stroke-width="2.5"/><rect x="24" y="6" width="28" height="12" rx="6" fill="none" stroke="${stroke}" stroke-width="2.5"/>`
+      : `<rect x="0" y="6" width="22" height="12" rx="6" fill="none" stroke="${stroke}" stroke-width="2.5"/><rect x="32" y="6" width="22" height="12" rx="6" fill="none" stroke="${stroke}" stroke-width="2.5"/>`;
+    if (first) svg.style.opacity = '.55';
+    li.append(svg, h('span', { class: 'frag', text: first ? 'Start' : linked ? hashFrag(r.prev_hash) : 'Broken' }));
+    return li;
+  }
+
+  block(r) {
+    const cv = h('canvas', { width: BLOCK.w, height: BLOCK.h });
+    const dv = r.max_dv_kmh != null ? `${Math.abs(r.max_dv_kmh).toFixed(1)} km/h delta-V` : '';
+    const flags = r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
+    const label = `Record ${r.seq}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
+    const b = h('button', {
+      type: 'button', class: `block${this.landing === r.seq ? ' landing' : ''}`, 'data-seq': r.seq,
+      'aria-pressed': String(this.selected === r.seq), 'aria-label': label,
+      onclick: () => this.select(r.seq, true),
+    }, cv, h('span', { class: 'cap' },
+      h('b', { text: `Record ${r.seq}` }),
+      r.ok ? h('span', { text: dv }) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
+      r.ok ? h('span', { style: 'display:block', text: flags }) : null));
+    const paint = () => renderBlock(cv, r, thumbFor(r, paint) || null);
+    paint();
+    return h('li', {}, b);
+  }
+
+  select(seq, user) {
+    this.selected = seq;
+    for (const b of this.list.querySelectorAll('.block')) b.setAttribute('aria-pressed', String(Number(b.dataset.seq) === seq));
+    const r = this.records.find((x) => x.seq === seq);
+    if (r) this.onSelect?.(r, user);
+  }
+
+  /** Where the newest block will sit (for the drop). */
+  slot(seq) {
+    const b = this.list.querySelector(`.block[data-seq="${seq}"] canvas`);
+    if (!b) return null;
+    const sc = this.list.parentElement;
+    return {
+      rect: () => {
+        const r = b.getBoundingClientRect();
+        return { left: r.left + 3, top: r.top + 3, width: BLOCK.w - 6, height: BLOCK.body - 4 };
+      },
+      scrollIn: () => {
+        sc.scrollLeft = sc.scrollWidth;
+        const r = b.getBoundingClientRect();
+        if (r.bottom > innerHeight - 24 || r.top < 0) {
+          b.closest('.shelf-wrap').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+        }
+      },
+    };
+  }
+  land(seq) {
+    this.landing = null;
+    const b = this.list.querySelector(`.block[data-seq="${seq}"]`);
+    if (!b) return;
+    b.classList.remove('landing');
+    if (!reducedMotion()) {
+      b.animate([{ transform: 'translateY(-7px)' }, { transform: 'translateY(0)' }, { transform: 'translateY(-2px)' }, { transform: 'translateY(0)' }],
+        { duration: 420, easing: 'ease-out' });
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* investigation                                                       */
+/* ------------------------------------------------------------------ */
+const okIcon = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#2E7D4F"/><path d="M5 9.3l2.6 2.6L13 6.5" fill="none" stroke="#fff" stroke-width="2"/></svg>';
+const badIcon = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#B3261E"/><path d="M6 6l6 6M12 6l-6 6" stroke="#fff" stroke-width="2"/></svg>';
+
+export class Investigation {
+  constructor() {
+    const mk = (name, o) => new LineChart(document.querySelector(`[data-chart="${name}"]`), o);
+    this.speed = mk('pre-speed', {
+      title: 'Speed, km/h', name: 'Speed', color: '#2F5BD3', fmt: (v) => `${v.toFixed(1)} km/h`,
+      y: (ys) => [0, Math.max(40, Math.ceil(Math.max(...ys, 1) / 20) * 20)], showX: false,
+      vlines: [{ x: 0, label: 'Time zero' }],
+    });
+    this.steer = mk('pre-steer', {
+      title: 'Steering, degrees left', name: 'Steering', color: '#1F9E89', fmt: (v) => `${minus(v.toFixed(1))}°`,
+      y: (ys) => { const m = Math.max(5, Math.ceil(Math.max(...ys.map(Math.abs), 1) / 5) * 5); return [Math.min(0, -m * 0.2), m]; },
+      xTicks: [[-5, '−5 s'], [-4, '−4'], [-3, '−3'], [-2, '−2'], [-1, '−1'], [0, '0']],
+      vlines: [{ x: 0 }],
+    });
+    this.dv = mk('dv', {
+      title: 'Delta-V, km/h (negative means slowing)', name: 'Delta-V', color: '#B8650F', fmt: (v) => `${minus(v.toFixed(1))} km/h`,
+      y: (ys) => [Math.min(-30, Math.floor((Math.min(...ys) - 4) / 10) * 10), 2],
+      xTicks: [[0, '0 ms'], [50, '50'], [100, '100'], [150, '150'], [200, '200'], [250, '250 ms']],
+      refs: [{ y: -8, label: 'Trigger, 8 km/h' }, { y: -25, label: 'Lock, 25 km/h' }],
+    });
+    this.preGroup = new ChartGroup([this.speed, this.steer], { fmtX: (x) => `${x <= 0 ? minus(x.toFixed(2)) : '+' + x.toFixed(2)} s from time zero` });
+    this.dvGroup = new ChartGroup([this.dv], { fmtX: (x) => `${x} ms after time zero` });
+    window.addEventListener('resize', () => { if (this.rec) { this.preGroup.draw(); this.dvGroup.draw(); } });
+  }
+
+  show(r) {
+    this.rec = r;
+    $('inv').hidden = false;
+    $('inv-title').textContent = `Record ${r.seq}`;
+    const v = $('inv-verdict');
+    v.className = `verdict ${r.ok ? 'ok' : 'bad'}`;
+    v.innerHTML = r.ok ? okIcon : badIcon;
+    v.append(r.ok ? 'Signature and hash chain verified' : `Failed verification: ${r.status}`);
+    this.facts(r);
+    this.charts(r);
+  }
+
+  facts(r) {
+    const dl = $('inv-facts');
+    const rows = [];
+    const add = (k, val, cls) => rows.push(h('div', {}, h('dt', { text: k }), h('dd', { class: cls || '', text: val })));
+    if (r.pre) {
+      const p = r.pre, z = zeroIndex(r);
+      add('Speed at time zero', `${p.speed_kmh[z].toFixed(1)} km/h`);
+      add('Largest change in speed', `${minus(r.max_dv_kmh.toFixed(1))} km/h at ${r.max_dv_time_ms} ms`);
+      let b = z;
+      if (p.brake_on[z]) { while (b > 0 && p.brake_on[b - 1]) b--; }
+      add('Brake', p.brake_on[z] ? `On from ${((r.time_zero_ms - p.t_ms[b]) / 1000).toFixed(2)} s before` : 'Off at time zero');
+      add('ABS', p.abs_active[z] ? 'Active at time zero' : 'Not active');
+      add('Steering at time zero', `${minus(p.steering_deg[z].toFixed(1))}° ${p.steering_deg[z] > 0.4 ? 'left' : p.steering_deg[z] < -0.4 ? 'right' : ''}`.trim());
+      add('Driver belt', p.belt_driver[z] ? 'Buckled' : 'Unbuckled');
+    }
+    add('Airbag', r.airbag ? 'Deployed' : 'Not deployed');
+    add('Record lock', r.locked ? 'Locked, can’t be overwritten' : 'Not locked');
+    add('Ignition cycle', String(r.ignition_cycle ?? ''));
+    add('Hash', groupHex(r.hash), 'small');
+    add('Previous hash', r.prev_hash === ZERO ? 'Start of chain' : groupHex(r.prev_hash), 'small');
+    if (r.signer) add('Signed by key', groupHex(r.signer, 12), 'small');
+    dl.replaceChildren(...rows);
+  }
+
+  charts(r) {
+    const p = r.pre;
+    const show = !!p;
+    $('pre-group').hidden = !show;
+    $('dv-group').hidden = !r.dv_kmh;
+    if (show) {
+      const xs = p.t_ms.map((t) => (t - r.time_zero_ms) / 1000);
+      const bands = runs(xs, p.brake_on, 0.01);
+      const xmax = Math.max(0.05, xs[xs.length - 1]);
+      this.speed.set({ xs, ys: p.speed_kmh, bands, x: [-5, xmax] });
+      this.steer.set({ xs, ys: p.steering_deg, bands, x: [-5, xmax] });
+      this.preGroup.extras = (x) => {
+        const i = this.speed.nearest(x);
+        return [p.brake_on[i] ? 'Brake on' : 'Brake off'];
+      };
+      const rows = [];
+      for (let t = -5; t <= 0.0001; t += 0.5) {
+        const i = this.speed.nearest(t);
+        if (Math.abs(xs[i] - t) > 0.02) continue;
+        rows.push([minus(t.toFixed(1)), p.speed_kmh[i].toFixed(1), minus(p.steering_deg[i].toFixed(1)), p.brake_on[i] ? 'On' : 'Off', p.abs_active[i] ? 'On' : 'Off', p.belt_driver[i] ? 'Buckled' : 'Unbuckled']);
+      }
+      fillTable($('pre-table'), ['Seconds from time zero', 'Speed, km/h', 'Steering, °', 'Brake', 'ABS', 'Belt'], rows);
+    }
+    if (r.dv_kmh) {
+      const xs = r.dv_kmh.map((_, i) => i * 10);
+      this.dv.set({ xs, ys: r.dv_kmh, x: [0, 250] });
+      fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), minus(v.toFixed(2))]));
+    }
+  }
+
+  /** Point the charts at a fact's source: "pre.speed_kmh[485]", "dv_kmh[10]", "max_dv_kmh". */
+  highlight(source) {
+    for (const c of [this.speed, this.steer, this.dv]) c.hi = null;
+    const r = this.rec;
+    if (source && r) {
+      const t = (i) => (r.pre.t_ms[i] - r.time_zero_ms) / 1000;
+      let m;
+      if ((m = source.match(/pre\.(\w+)\[(\d+)(?:\.\.(\d+))?\]/)) && r.pre) {
+        const [, field, a, b] = m;
+        const chart = field === 'steering_deg' ? this.steer : this.speed;
+        chart.hi = b != null ? { x0: t(+a), x1: t(+b) } : field === 'speed_kmh' || field === 'steering_deg' ? { x: t(+a) } : { x0: t(+a) - 0.03, x1: t(+a) + 0.03 };
+      } else if ((m = source.match(/^dv_kmh\[(\d+)\]/))) {
+        this.dv.hi = { x: +m[1] * 10 };
+      } else if (/max_dv/.test(source)) {
+        this.dv.hi = { x: r.max_dv_time_ms };
+      } else if (/^dv_kmh$/.test(source)) {
+        this.dv.hi = { x0: 0, x1: 250 };
+      } else if (/pre\.n|pre\.t_ms/.test(source) && r.pre) {
+        this.speed.hi = { x0: -5, x1: 0.15 };
+      }
+    }
+    this.preGroup.draw(); this.dvGroup.draw();
+  }
+}
