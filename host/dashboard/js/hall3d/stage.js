@@ -12,6 +12,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { runwayTexture, gridWallTexture, impactZoneTexture } from './textures.js';
 
 const HALL_DARK = '#07080A';        // the hall beyond the lights
@@ -56,6 +57,53 @@ const LensShader = {
       gl_FragColor = vec4(c, 1.0);
     }`,
 };
+
+/**
+ * Depth of field, as a real lens: the circle of confusion grows with |1/focus - 1/z| (thin
+ * lens), scaled by the focal length, so close shots of the car throw the hall and the near
+ * barrier soft and the wide shots stay sharp. A gather over a golden-angle disc; a sample
+ * behind the pixel may only spread as far as the pixel's own blur, so a sharp car never
+ * bleeds into a soft background and a soft background never smears over the car. Reads the
+ * depth the scene pass just wrote. Quality 2 and up.
+ */
+class DofPass extends Pass {
+  constructor() {
+    super();
+    this.uniforms = { tColor: { value: null }, tDepth: { value: null }, uNear: { value: 0.1 }, uFar: { value: 320 }, uFocus: { value: 6 }, uK: { value: 40 }, uMax: { value: 6 }, uTexel: { value: new THREE.Vector2(1, 1) } };
+    this.material = new THREE.ShaderMaterial({
+      uniforms: this.uniforms, depthTest: false, depthWrite: false,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        uniform sampler2D tColor, tDepth; uniform float uNear, uFar, uFocus, uK, uMax; uniform vec2 uTexel; varying vec2 vUv;
+        float zAt(vec2 uv){ float d = texture2D(tDepth, uv).r; return uNear * uFar / (uFar - d * (uFar - uNear)); }
+        float coc(float z){ return clamp((abs(1.0 / uFocus - 1.0 / z) - 0.025) * uK, 0.0, uMax); }
+        void main(){
+          vec4 c0 = texture2D(tColor, vUv);
+          float z0 = zAt(vUv), k0 = coc(z0);
+          vec3 acc = c0.rgb; float wsum = 1.0;
+          for (int i = 0; i < 16; i++) {
+            float r = sqrt((float(i) + 0.5) / 16.0) * uMax;
+            float a = float(i) * 2.39996;
+            vec2 uv = vUv + vec2(cos(a), sin(a)) * r * uTexel;
+            float z = zAt(uv), k = coc(z);
+            float reach = z < z0 ? k : min(k, k0);
+            float w = clamp(reach - r + 1.0, 0.0, 1.0);
+            acc += texture2D(tColor, uv).rgb * w; wsum += w;
+          }
+          gl_FragColor = vec4(acc / wsum, c0.a);
+        }`,
+    });
+    this.quad = new FullScreenQuad(this.material);
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    this.uniforms.tColor.value = readBuffer.texture;
+    this.uniforms.tDepth.value = readBuffer.depthTexture;
+    this.uniforms.uTexel.value.set(1 / readBuffer.width, 1 / readBuffer.height);
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.quad.render(renderer);
+  }
+  dispose() { this.material.dispose(); this.quad.dispose(); }
+}
 
 /**
  * Contact reflection in the floor. A mirrored camera renders only what stands on the
@@ -458,6 +506,11 @@ export class Stage {
     c.setPixelRatio(1);
     this.renderPass = new RenderPass(this.scene, this.camera);
     c.addPass(this.renderPass);
+    // the scene pass keeps its depth, for the lens's depth of field (either buffer may hold the scene)
+    for (const rt of [c.renderTarget1, c.renderTarget2]) rt.depthTexture = new THREE.DepthTexture(16, 16, THREE.UnsignedIntType);
+    this.dof = new DofPass();
+    this.dofOpts = { enabled: true, focus: null, strength: 1 };   // focus null: on the car (the lighting rig's position)
+    c.addPass(this.dof);
     this.gtao = new GTAOPass(this.scene, this.camera, 16, 16);
     this.gtao.output = GTAOPass.OUTPUT.Default;
     const gtaoSize = this.gtao.setSize.bind(this.gtao);       // ambient occlusion at half resolution
@@ -506,6 +559,7 @@ export class Stage {
     if (q === this.quality && this.qualitySet) return false;
     this.quality = q; this.qualitySet = true;
     this.gtao.enabled = q >= 3;
+    this.dof.enabled = q >= 2 && this.dofOpts.enabled;
     this.mirror.enabled = q >= 1;
     this.mirror.scale = q >= 2 ? 0.5 : 0.4;
     this.floorRefl.uReflOn.value = this.mirror.enabled ? 1 : 0;
@@ -582,6 +636,16 @@ export class Stage {
       key.intensity = k0 * (1 + 2.2 * f);
       key.color.copy(this.keyColor).lerp(this.strobeColor, f);
       iz.intensity = i0 + 260 * f;
+    }
+    if (this.dof.enabled) {
+      const cam = this.camera, u = this.dof.uniforms, o = this.dofOpts;
+      const focus = o.focus ?? cam.position.distanceTo(this.rig.position);
+      u.uNear.value = cam.near; u.uFar.value = cam.far;
+      u.uFocus.value = Math.max(0.5, focus);
+      // a longer lens (narrower view) blurs more; the blur scales with the picture's height in pixels
+      const hpx = this.h * (this.pr || 1);
+      u.uK.value = 34 * (30 / cam.fov) * (hpx / 900) * (o.strength ?? 1);
+      u.uMax.value = (this.quality >= 3 ? 8 : 6) * Math.max(0.6, hpx / 900);
     }
     if (this.mirror.enabled) this.mirror.render(this.scene, this.camera);
     this.composer.render();
