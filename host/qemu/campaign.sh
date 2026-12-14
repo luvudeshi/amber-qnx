@@ -57,8 +57,9 @@
 #
 # Output in <out>/: verdicts.txt (one score line per scored run), runs.csv,
 # meta.json, summary.txt (host/plug-pull/campaign.py), harness_errors.txt,
-# campaign.log, run-NNN/. Exit status: 0 when no run is corrupt, 1 when one
-# is, 2 for usage errors, 3 when the campaign stops early.
+# campaign.log, run-NNN/. Exit status: 0 when every run was scored and none
+# is corrupt, 1 when a run is corrupt, 2 for usage errors, 3 when a run was a
+# harness error or the campaign stopped early.
 # Ctrl-C stops QEMU and the harness. A finished campaign leaves the VM
 # booted and running Amber.
 #
@@ -125,6 +126,9 @@ PIDF="$VM/output/qemu.pid"
 CONSOLE="$VM/output/console.log"
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 GIT_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+# uncommitted changes to the code the campaign runs (src, image, host)
+GIT_DIRTY=false
+[ -n "$(git -C "$ROOT" status --porcelain -- src image host Makefile 2>/dev/null)" ] && GIT_DIRTY=true
 RUNS_DONE=0
 RUNS_SCORED=0
 HARNESS_ERRORS=0
@@ -164,7 +168,7 @@ write_meta() {
   local finished="${1:-}"
   RUNS_PLANNED="$N" RUNS_DONE="$RUNS_DONE" RUNS_SCORED="$RUNS_SCORED" \
   HARNESS_ERRORS="$HARNESS_ERRORS" SEED="$SEED" SCENARIO="$SCENARIO" \
-  GIT_COMMIT="$GIT_COMMIT" STARTED="$STARTED" FINISHED="$finished" DRY="$DRY" \
+  GIT_COMMIT="$GIT_COMMIT" GIT_DIRTY="$GIT_DIRTY" STARTED="$STARTED" FINISHED="$finished" DRY="$DRY" \
   PROVISION="$PROVISION" STOPPED_EARLY="$STOPPED_EARLY" STORE_START="${STORE_START:-}" \
   python3 - "$OUT/meta.json" <<'EOF'
 import json, os, sys
@@ -184,6 +188,7 @@ meta = {
     "store_newest_seq_at_start": int(e["STORE_START"]) if e["STORE_START"] else None,
     "dry_run": e["DRY"] == "1",
     "git_commit": e["GIT_COMMIT"],
+    "git_dirty": e["GIT_DIRTY"] == "true",
     "started_utc": e["STARTED"],
     "finished_utc": e["FINISHED"] or None,
 }
@@ -492,4 +497,5 @@ echo "results: $OUT"
 [ $CORRUPT_SEEN = 1 ] && exit 1
 grep -q 'corrupt=[1-9]' "$OUT/summary.txt" && exit 1
 [ -n "$STOPPED_EARLY" ] && exit 3
+[ "$HARNESS_ERRORS" -gt 0 ] && exit 3
 exit 0
