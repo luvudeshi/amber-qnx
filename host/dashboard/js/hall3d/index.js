@@ -14,8 +14,11 @@ import { Stage, reflectInFloor } from './stage.js';
 import { CarRig, CAR } from './car.js';
 import { Dummy, makeBelt, Airbag } from './dummy.js';
 import { Barrier, Debris, coneRow, makePothole, contactBlob, TyreMarks, labDressing } from './props.js';
+import * as Props from './props.js';
+import { Body, yawRateOf, slipAngle } from './dynamics.js';
 import { Hud, dark } from './hud.js';
 import { crashPhysics, at, stopping, dv150, yawRate, G } from './physics.js';
+import * as Phys from './physics.js';
 
 const SLOW = 20;                          // the high-speed camera: 250 ms take 5 s
 /* overlay colours: lifted for the dark picture on desktop; the page's own on phones */
@@ -55,6 +58,7 @@ export class Hall3D extends Hall {
     this.sRoad = 0; this.xLat = 0; this.psi = 0; this.spin = 0;
     this.pitch = 0; this.roll = 0; this.heave = 0; this.axS = 0; this.ayS = 0;
     this.axHist = [];
+    this.body = new Body();
     this.camState = null; this.orbitA = 0.6; this.shotT = 0;
     this.fps = { dts: [], t0: performance.now(), prev: 0, value: 0, low: 0, high: 0, grace: Infinity, block: [0, 0, 0, 0], backoff: [15e3, 15e3, 15e3, 15e3] };
     this.after = null;                    // the crashed scene, kept until the next test
@@ -148,6 +152,14 @@ export class Hall3D extends Hall {
     S.add(this.pothole);
     this.marks = new TyreMarks();
     S.add(this.marks.mesh);
+    // tyre smoke (props.js, when it has it): wisps off the tyres under hard braking and in a swerve
+    try {
+      if (Props.TyreSmoke) {
+        this.smoke = new Props.TyreSmoke(320);
+        const o = this.smoke.root || this.smoke.mesh || this.smoke.points || (this.smoke.isObject3D ? this.smoke : null);
+        if (o) S.add(o); else this.smoke = null;
+      }
+    } catch (e) { console.warn('3D hall: no tyre smoke.', e); this.smoke = null; }
     const cones = coneRow(coneG.scene, 8, [[-3.3, 3.6], [-3.3, 5.6], [-3.3, 7.6], [3.3, 6.4], [3.3, 8.4], [3.3, 10.4], [-3.3, -6.5], [-3.3, -9]].map(([x, z]) => ({ x, z })));
     st.impactZone.add(cones);
     st.impactZone.add(labDressing());
@@ -188,6 +200,7 @@ export class Hall3D extends Hall {
     this.marks?.clear();
     this.shards?.clear();
     this.potholeHit = 0; this.bump = null;
+    this.body?.reset();
     this.camCut = true;
   }
   /**
@@ -378,7 +391,10 @@ export class Hall3D extends Hall {
       const v = this.contact ? 0 : this.v / 3.6;
       if (m && !this.contact) {
         const swerving = this.scn === 'frontal' && tau != null && tau >= 6.25;
-        this.psi += yawRate(m.ay, this.v) * dt;
+        // the measured yaw rate when the sample carries one, else a_y / v (dynamics.js)
+        const yr = yawRateOf(m, this.v);
+        this.yawR = yr.src === 'measured' ? yr.r : yawRate(m.ay, this.v);
+        this.psi += this.yawR * dt;
         if (!swerving) { this.psi -= this.psi * 0.6 * dt; this.xLat -= this.xLat * 0.35 * dt; }
         this.xLat += v * Math.sin(this.psi) * dt;
       }
@@ -396,6 +412,18 @@ export class Hall3D extends Hall {
           this.markAcc = 0;
         }
       }
+      // hard braking without ABS, or a swerve with real lateral load: short skid strokes too
+      if (m && !m.abs && this.v > 20 && !rm && (m.ax < -0.75 || Math.abs(m.ay) > 0.22)) {
+        this.markAcc2 = (this.markAcc2 || 0) + v * dt;
+        if (this.markAcc2 > 0.5) {
+          const front = Math.abs(m.ay) > 0.22 ? [[0.98, 1.49], [-0.98, 1.49], [0.98, -1.31], [-0.98, -1.31]] : [[0.98, 1.49], [-0.98, 1.49]];
+          for (const [wx, wz] of front) {
+            this.marks.add(this.xLat + wx * Math.cos(this.psi) + wz * Math.sin(this.psi), this.sRoad + wz * Math.cos(this.psi) - this.markAcc2 / 2, this.markAcc2, this.psi);
+          }
+          this.markAcc2 = 0;
+        }
+      }
+      this.emitSmoke(m, v, dt, rm);
       obstacle = this.placeObstacle(plan, carPos);
     } else {
       // the crash: everything in record time from the impact pose
@@ -419,29 +447,44 @@ export class Hall3D extends Hall {
       if (!s?.reduced) this.shards.update(s ? ms / 1000 : 4);
       // occupant and airbag
       const occ = P?.occ ? P.occ[Math.min(250, Math.round(ms))] : 0;
-      this.dummy.pose(occ, P ? P.belted : sq.belt);
+      this.dummy.pose(occ, P ? P.belted : sq.belt, { lateral: 0, yaw: 0 });
       if (P && P.airbag && P.deploy != null) {
         const fb = clamp((ms - P.deploy) / 30, 0, 1);
         this.bag.set(fb, clamp((ms - P.deploy - 90) / 160, 0, 1));
       } else this.bag.set(0);
     }
-    if (!crashFrame) { this.dummy.pose(0, true); this.bag.set(0); }
+    // live: the dummy sways with the lateral load (illustration: 6 cm per g, belted)
+    if (!crashFrame) { this.dummy.pose(0, true, { lateral: clamp(-this.ayS * 0.06, -0.08, 0.08), yaw: clamp(-this.ayS * 0.08, -0.1, 0.1) }); this.bag.set(0); }
+    this.smoke?.update?.(dt);
     const beltOn = crashFrame ? ((s || this.after).P ? (s || this.after).P.belted : (s || this.after).belt) : (m ? m.belt !== 0 : true);
     this.belt.visible = !!beltOn;
-    // body attitude (illustration): pitch -ax·1.2°/g, roll ay·4°/g, plus bumps
+    // body attitude (illustration): the measured g through an assumed suspension, a damped
+    // spring per axis (dynamics.js: 2°/g pitch, 4°/g roll, about 1.4 Hz, ζ 0.3), plus the pothole kicks
     const deg = Math.PI / 180;
-    let pitchT = crashFrame ? 0 : -this.axS * 1.2 * deg, rollT = crashFrame ? 0 : this.ayS * 4 * deg;
+    let heave = 0;
     if (crashFrame) {
       const sq = s || this.after;
       const ms = s ? (s.ms || 0) : 250;
       const P = sq.P;
+      let pitchT = 0;
       // nose dives into the impact and settles: driven by the deceleration
       if (P && P.v) { const gNow = Math.abs(P.g[Math.min(P.n - 1, Math.max(1, Math.ceil(ms / 10)))] || 0); pitchT = clamp(gNow * 0.35, 0, 4) * deg; }
+      this.pitch = rm ? pitchT : damp(this.pitch, pitchT, 30, dt);
+      this.roll = rm ? 0 : damp(this.roll, 0, 6, dt);
+      this.body.reset();
+    } else {
+      if (this.bump && !this.bump.kicked && !rm) {
+        // the left wheels drop into the hole: nose (or tail) down, roll to the left, the body drops
+        this.bump.kicked = true;
+        const a = this.bump.a;
+        this.body.impulse(a > 0.8 ? 0.28 * a : -0.22 * a, -0.35 * a, -0.45 * a);
+      }
+      const ax = m ? this.axS : 0, ay = m ? this.ayS : 0;
+      const b = this.body.step(dt, ax, ay);
+      if (rm) { this.pitch = -ax * 2 * deg; this.roll = ay * 4 * deg; }
+      else { this.pitch = b.pitch; this.roll = b.roll; heave = b.heave; }
+      if (this.bump && !rm) { const e = (now - this.bump.t) / 1000; heave += e < 0.7 ? -this.bump.a * 0.02 * Math.exp(-e * 6) * Math.sin(e * 28) : 0; }
     }
-    this.pitch = rm ? pitchT : damp(this.pitch, pitchT, crashFrame ? 30 : 6, dt);
-    this.roll = rm ? rollT : damp(this.roll, rollT, 6, dt);
-    let heave = 0;
-    if (this.bump && !rm) { const e = (now - this.bump.t) / 1000; heave = e < 0.7 ? -this.bump.a * 0.035 * Math.exp(-e * 6) * Math.sin(e * 28) : 0; }
     const brake = m?.brake ? (m.abs && !rm ? 0.6 + 0.4 * Math.sin(now / 1000 * Math.PI * 2 * 2.5) : 1) : 0;
     car.root.position.copy(carPos);
     car.root.rotation.y = carPsi;
@@ -467,7 +510,9 @@ export class Hall3D extends Hall {
         o.root.visible = true;
         o.root.position.copy(obstacle.pos).addScaledVector(new THREE.Vector3(Math.sin(obstacle.psi), 0, Math.cos(obstacle.psi)), -CAR.rear);
         o.root.rotation.y = obstacle.psi;
-        o.pose({ spin: 0, pitch: 0, roll: 0, brake: 0, crushF: 0, crushR: obstacle.crushR || 0 });
+        // the struck car squats, nose up, as it is shoved forward (illustration)
+        const sq2 = obstacle.crushR ? clamp(this.crumple || 0, 0, 1) : 0;
+        o.pose({ spin: 0, pitch: -sq2 * 2.5 * Math.PI / 180, roll: 0, brake: 0, crushF: 0, crushR: obstacle.crushR || 0 });
         o.sync();
       } else if (obstacle.kind === 'pothole') {
         this.pothole.visible = true;
@@ -488,9 +533,50 @@ export class Hall3D extends Hall {
     // the shutter (1/30 s) on the tracking shots: the hall smears by the distance driven while
     // it is open, 0.8 m at 90 km/h (a camera effect, not data). A camera standing in the hall
     // (the approach) sees the hall sharp.
-    const smear = rm || crashFrame || this.shot !== 'track' ? 0 : clamp(this.v / 3.6 / 30, 0, 1.1);
+    const smear = rm || crashFrame || !['track', 'dive', 'pothole'].includes(this.shot) ? 0 : clamp(this.v / 3.6 / 30, 0, 1.1);
     st.smear.value = smear;
     st.floorRefl.uBlurX.value = smear / st.floorTile;
+  }
+
+  /**
+   * Tyre smoke (illustration): wisps where the tyres slide. Front wheels under ABS or a hard
+   * stop, all four when the lateral load passes 0.2 g. Scales with the stage's quality level.
+   */
+  emitSmoke(m, v, dt, rm) {
+    const sm = this.smoke;
+    if (!sm || !sm.emit || rm || !m) return;
+    const q = this.stage.quality ?? 2;
+    if (q <= 0 || this.v < 12) return;
+    const brakeI = m.abs ? 0.55 : (m.ax < -0.75 ? 0.4 : 0);
+    const latI = clamp((Math.abs(m.ay || 0) - 0.2) * 3, 0, 0.9);
+    const I = Math.max(brakeI, latI) * clamp((this.v - 12) / 40, 0.3, 1);
+    if (I <= 0.02) return;
+    this.smokeAcc = (this.smokeAcc || 0) + dt * (10 + 8 * q) * I;
+    if (this.smokeAcc < 1) return;
+    this.smokeAcc = Math.min(this.smokeAcc - 1, 2);
+    const c = Math.cos(this.psi), sn = Math.sin(this.psi);
+    const wheels = latI > brakeI ? [[0.98, 1.49], [-0.98, 1.49], [0.98, -1.31], [-0.98, -1.31]] : [[0.98, 1.49], [-0.98, 1.49]];
+    // still air in the hall frame: the floor (and the air over it) runs back past the car
+    const air = new THREE.Vector3(0, 0, -v);
+    for (const [wx, wz] of wheels) {
+      const p = new THREE.Vector3(this.xLat + wx * c + wz * sn, 0.12, wz * c - wx * sn);
+      try { sm.emit(p, I, air); } catch { this.smoke = null; return; }
+    }
+  }
+
+  /** The vehicle dynamics row on the instrument card (hud.js, when it has it): measured or by stated formula. */
+  feedDynamics(m) {
+    const h = this.hud;
+    if (!h?.setDynamics || !m) return;
+    const yr = yawRateOf(m, this.v);
+    const slip = Phys.slipAngle ? Phys.slipAngle(m.ay || 0, this.v, m.steer || 0) : slipAngle(m.steer, m.ay) * 180 / Math.PI;
+    try {
+      h.setDynamics({
+        steerDeg: m.steer || 0, latG: m.ay || 0, yawRateDps: yr.r * 180 / Math.PI, yawMeasured: yr.src === 'measured',
+        slipDeg: Number.isFinite(slip) ? slip : 0,
+        rollDeg: this.roll * 180 / Math.PI, pitchDeg: this.pitch * 180 / Math.PI,
+      });
+    } catch (e) { console.warn('3D hall: dynamics row failed.', e); h.setDynamics = null; }
   }
 
   /** Where the scripted obstacle is (road frame, car at the origin). null when none. */
@@ -516,6 +602,16 @@ export class Hall3D extends Hall {
       return { kind: 'barrier', pos: new THREE.Vector3(sw.x + CAR.front * Math.sin(sw.psi), 0, CAR.front + gap), psi: sw.psi, gap };
     }
     return { kind: plan.kind, pos: new THREE.Vector3(0, 0, CAR.front + gap), psi: 0, gap };
+  }
+
+  /** Live: is there a reason for the low shot (a hard stop under way, or the pothole coming up)? */
+  diveShot(ob) {
+    const m = this.tel;
+    if (!m || this.v < 3) { this.diveUntil = 0; return false; }
+    const now = performance.now();
+    if (ob && ob.kind === 'pothole' && ob.gap != null && ob.gap < 30 && ob.gap > -8) return true;
+    if ((m.brake && m.ax < -0.5) || m.abs) this.diveUntil = now + 1200;
+    return now < (this.diveUntil || 0);
   }
 
   /* ---------------- the camera ---------------- */
@@ -589,11 +685,24 @@ export class Hall3D extends Hall {
       tgt = cpos.clone().lerp(ob.pos, 0.42).add(new THREE.Vector3(0, 0.5, 0));
       fov = clamp(fovFor(ob.gap * 0.3 + 7, pos.distanceTo(tgt)), 12, 40);
       k = 3;
+    } else if (this.diveShot(ob)) {
+      // braking hard (no obstacle close): low and wide at the front corner, so the nose dive,
+      // the ABS skids and the smoke read; or the pothole: low at the left wheels
+      const pot = ob && ob.kind === 'pothole' && ob.gap != null && ob.gap < 30 && ob.gap > -8;
+      const shot = pot ? 'pothole' : 'dive';
+      if (this.shot !== shot) cut = true;
+      this.shot = shot;
+      const o = pot ? [-5.4, 0.5, 2.2] : [4.3, 0.55, 5.4], t = pot ? [-0.6, 0.35, 0.4] : [0, 0.5, 0.2];
+      pos = cpos.clone().addScaledVector(n, o[0]).add(new THREE.Vector3(0, o[1], 0)).addScaledVector(d, o[2]);
+      tgt = cpos.clone().addScaledVector(n, t[0]).add(new THREE.Vector3(0, t[1], 0)).addScaledVector(d, t[2]);
+      fov = fovFor(pot ? 8.5 : 9.5, pos.distanceTo(tgt));
+      k = 3.2;
     } else {
-      // tracking shots: front three-quarter, profile, high rear three-quarter
+      // tracking shots: low chase, front three-quarter, profile, high rear three-quarter
       this.shot = 'track';
       if (!rm) this.shotT += dt;
       const shots = [
+        { o: [1.6, 1.05, -9.0], t: [0, 0.55, 3.0], span: 9.0 },
         { o: [5.6, 1.2, 6.0], t: [0, 0.45, 0.4], span: 10.5 },
         { o: [8.4, 1.1, 0.6], t: [0, 0.45, 0.25], span: 10.0 },
         { o: [4.6, 2.8, -7.6], t: [0, 0.3, 3.0], span: 11.5 },
@@ -621,7 +730,7 @@ export class Hall3D extends Hall {
     this.camCut = false;
     cam.position.copy(this.camState.pos);
     // a hand-held tremor that grows with speed on the moving shots (none when reduced motion)
-    if (!rm && (this.shot === 'track' || this.shot === 'approach')) {
+    if (!rm && (this.shot === 'track' || this.shot === 'approach' || this.shot === 'dive' || this.shot === 'pothole')) {
       const a = 0.006 * clamp(this.v / 100, 0, 1.3), t = performance.now() / 1000;
       cam.position.x += a * (Math.sin(t * 11.3) + 0.6 * Math.sin(t * 23.1 + 1.7));
       cam.position.y += a * (Math.sin(t * 13.7 + 0.4) + 0.5 * Math.sin(t * 29.3));
@@ -631,7 +740,7 @@ export class Hall3D extends Hall {
     cam.fov = this.camState.fov;
     // shift the lens: up so the subject clears the cards at the bottom, and on the live
     // shots a little right, so the car sits in the left two-thirds, clear of the instrument card
-    this.lensShift(this.shot === 'side' ? 0.1 : 0.15, { track: 0.1, orbit: 0.1, after: 0.08, approach: -0.04 }[this.shot] || 0);
+    this.lensShift(this.shot === 'side' ? 0.1 : 0.15, { track: 0.1, orbit: 0.1, after: 0.08, approach: -0.04, dive: 0.1, pothole: 0.1 }[this.shot] || 0);
   }
 
   /** Shift the lens (as a view camera does): up by ky of the height, the subject left by kx of the width. */
@@ -928,6 +1037,7 @@ export class Hall3D extends Hall {
     const P = this.after?.P;
     if (P?.v) { this.hud.setMode('crash'); this.hud.updateCrash(P, P.end, true); return; }   // the record's physics stay up until the next test
     this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now());
+    this.feedDynamics(m);
   }
 
   finish(s) {
