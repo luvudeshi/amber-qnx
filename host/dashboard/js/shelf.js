@@ -2,7 +2,7 @@
  * chain) and the investigation sheet for the selected record.
  * SPDX-License-Identifier: Apache-2.0 */
 import { $, h, hashFrag, groupHex, minus, reducedMotion } from './util.js';
-import { pickRecord, recordKey, phaseLabel, pre10Series } from './records.js';
+import { pickRecord, recordKey, phaseLabel, pre10Series, isErased } from './records.js';
 import { renderBlock, BLOCK } from './resin.js';
 import { renderStillFrame, zeroIndex } from './scene.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
@@ -30,7 +30,7 @@ function thumbFor(rec, done) {
     img.src = url;
     return null;
   }
-  if (!rec.pre) return null;
+  if (!rec.pre || !rec.pre.n || isErased(rec)) return null;
   const c = renderStillFrame(rec);
   thumbs.set(rec.hash, c);
   return c;
@@ -118,10 +118,13 @@ export class Shelf {
   block(r) {
     const cv = h('canvas', { width: BLOCK.w, height: BLOCK.h });
     const dv = r.max_dv_kmh != null ? `${Math.abs(r.max_dv_kmh).toFixed(1)} km/h delta-V` : '';
-    const flags = r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
+    const erased = isErased(r);
+    const flags = erased ? 'Erased' : r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
     const phase = phaseLabel(r);
     const title = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
-    const label = `${title}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
+    const label = erased
+      ? `${title}. Erased. The vehicle data was removed and the hash chain was kept.`
+      : `${title}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
     const key = recordKey(r);
     const b = h('button', {
       type: 'button', class: `block${this.landing === key ? ' landing' : ''}`, 'data-seq': r.seq,
@@ -130,8 +133,8 @@ export class Shelf {
       onclick: () => this.select(key, true),
     }, cv, h('span', { class: 'cap' },
       h('b', { text: title }),
-      r.ok ? h('span', { text: dv }) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
-      r.ok ? h('span', { style: 'display:block', text: flags }) : null));
+      erased ? h('span', { text: 'Erased' }) : r.ok ? h('span', { text: dv }) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
+      erased || !r.ok ? null : h('span', { style: 'display:block', text: flags })));
     const paint = () => renderBlock(cv, r, thumbFor(r, paint) || null);
     paint();
     return h('li', {}, b);
@@ -225,8 +228,10 @@ export class Investigation {
     $('inv-title').textContent = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
     const v = $('inv-verdict');
     v.className = `verdict ${r.ok ? 'ok' : 'bad'}`;
-    v.innerHTML = r.ok ? okIcon : badIcon;
-    v.append(r.ok ? 'Signature and hash chain verified' : `Failed verification: ${r.status}`);
+    const erased = isErased(r);
+    v.innerHTML = erased || r.ok ? okIcon : badIcon;
+    v.append(erased ? 'Erased. Vehicle data removed; hash chain kept.'
+      : r.ok ? 'Signature and hash chain verified' : `Failed verification: ${r.status}`);
     this.facts(r);
     this.charts(r);
   }
@@ -235,7 +240,7 @@ export class Investigation {
     const dl = $('inv-facts');
     const rows = [];
     const add = (k, val, cls) => rows.push(h('div', {}, h('dt', { text: k }), h('dd', { class: cls || '', text: val })));
-    if (r.pre) {
+    if (r.pre && r.pre.n && !isErased(r)) {
       const p = r.pre, z = zeroIndex(r);
       add('Speed at time zero', `${p.speed_kmh[z].toFixed(1)} km/h`);
       add('Largest change in speed', `${minus(r.max_dv_kmh.toFixed(1))} km/h at ${r.max_dv_time_ms} ms`);
@@ -246,8 +251,8 @@ export class Investigation {
       add('Steering at time zero', `${minus(p.steering_deg[z].toFixed(1))}° ${p.steering_deg[z] > 0.4 ? 'left' : p.steering_deg[z] < -0.4 ? 'right' : ''}`.trim());
       add('Driver belt', p.belt_driver[z] ? 'Buckled' : 'Unbuckled');
     }
-    const slowN = r.pre10 && r.pre10.n;
-    add('10 Hz window', slowN ? `${slowN} samples` : 'Not in this record');
+    const slowN = isErased(r) ? 0 : r.pre10 && r.pre10.n;
+    add('10 Hz window', isErased(r) ? 'Erased' : slowN ? `${slowN} samples` : 'Not in this record');
     add('Airbag', r.airbag ? 'Deployed' : 'Not deployed');
     add('Record lock', r.locked ? 'Locked, can’t be overwritten' : 'Not locked');
     add('Ignition cycle', String(r.ignition_cycle ?? ''));
@@ -258,8 +263,8 @@ export class Investigation {
   }
 
   charts(r) {
-    const p = r.pre;
-    const show = !!p;
+    const p = isErased(r) ? null : r.pre;
+    const show = !!(p && p.n);
     $('pre-group').hidden = !show;
     $('dv-group').hidden = !r.dv_kmh;
     if (show) {
@@ -285,7 +290,7 @@ export class Investigation {
       this.dv.set({ xs, ys: r.dv_kmh, x: [0, 250] });
       fillTable($('dv-table'), ['ms after time zero', 'Delta-V, km/h'], r.dv_kmh.map((v, i) => [String(i * 10), minus(v.toFixed(2))]));
     }
-    const slow = pre10Series(r);
+    const slow = isErased(r) ? null : pre10Series(r);
     this.slowSeries = slow;
     $('pre10-group').hidden = !slow;
     if (slow) {

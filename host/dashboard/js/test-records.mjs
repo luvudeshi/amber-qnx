@@ -3,7 +3,7 @@
  *   node host/dashboard/js/test-records.mjs
  * SPDX-License-Identifier: Apache-2.0 */
 import assert from 'node:assert/strict';
-import { pickRecord, recordKey, phaseLabel, pre10Series } from './records.js';
+import { pickRecord, recordKey, phaseLabel, pre10Series, isErased } from './records.js';
 
 const pre = { seq: 4, phase: 'pre', file: 'event_000004_pre.edr' };
 const full = { seq: 4, phase: 'full', file: 'event_000004_full.edr' };
@@ -47,4 +47,7 @@ assert.equal(atMinus10.brake, 0);
 assert.equal(pre10Series({ time_zero_ms: t0, pre10: { n: 0, t_ms: [], speed_kmh: [] } }), null);
 assert.equal(pre10Series({}), null);
 assert.equal(pre10Series(null), null);
+assert.equal(isErased({ erased: true, ok: true }), true);
+assert.equal(isErased({ ok: true }), false);
+assert.equal(pre10Series({ erased: true, time_zero_ms: t0, pre10: { n, t_ms, speed_kmh, brake_on } }).xs.length, n);
 console.log('ok  records');

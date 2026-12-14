@@ -6,6 +6,10 @@ export function recordKey(r) {
   return r.file || `${r.seq}:${r.phase || ''}`;
 }
 
+export function isErased(r) {
+  return !!r && r.erased === true;
+}
+
 export function phaseLabel(r) {
   if (r.phase === 'pre') return 'phase 1';
   if (r.phase === 'full') return 'phase 2';
