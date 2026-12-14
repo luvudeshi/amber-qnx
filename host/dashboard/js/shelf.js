@@ -2,6 +2,7 @@
  * chain) and the investigation sheet for the selected record.
  * SPDX-License-Identifier: Apache-2.0 */
 import { $, h, hashFrag, groupHex, minus, reducedMotion } from './util.js';
+import { pickRecord, recordKey, phaseLabel } from './records.js';
 import { renderBlock, BLOCK } from './resin.js';
 import { renderStillFrame, zeroIndex } from './scene.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
@@ -68,6 +69,14 @@ export class Shelf {
     if (!n) parts.push('Nothing recorded yet.');
     else if (!bad) parts.push(`${plural(n, 'record', 'records')}, every signature and chain link verified.`);
     else parts.push(`${plural(n, 'record', 'records')}. ${plural(bad, 'record fails', 'records fail')} verification.`);
+    const outcome = {
+      absent: 'No sealed event.',
+      'pre-only': 'Newest event is phase-1 intact.',
+      full: 'Newest event is the full record.',
+      corrupt: 'The store failed verification.',
+    }[d.outcome];
+    if (outcome) parts.push(outcome);
+    if (d.outcome === 'corrupt') el.classList.add('bad');
     if (d.key_pinned) parts.push('Signing key pinned.');
     if (d.tmp_removed) parts.push(`${plural(d.tmp_removed, 'interrupted write was', 'interrupted writes were')} cleaned up.`);
     el.textContent = parts.join(' ');
@@ -110,13 +119,17 @@ export class Shelf {
     const cv = h('canvas', { width: BLOCK.w, height: BLOCK.h });
     const dv = r.max_dv_kmh != null ? `${Math.abs(r.max_dv_kmh).toFixed(1)} km/h delta-V` : '';
     const flags = r.ok ? (r.locked ? 'Locked, airbag' : 'Not locked') : null;
-    const label = `Record ${r.seq}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
+    const phase = phaseLabel(r);
+    const title = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
+    const label = `${title}. ${r.ok ? 'Verified' : `Failed verification: ${r.status}`}. ${dv}. ${flags || ''}`;
+    const key = recordKey(r);
     const b = h('button', {
-      type: 'button', class: `block${this.landing === r.seq ? ' landing' : ''}`, 'data-seq': r.seq,
-      'aria-pressed': String(this.selected === r.seq), 'aria-label': label,
-      onclick: () => this.select(r.seq, true),
+      type: 'button', class: `block${this.landing === key ? ' landing' : ''}`, 'data-seq': r.seq,
+      'data-file': key, 'data-phase': r.phase || '',
+      'aria-pressed': String(this.selected === key), 'aria-label': label,
+      onclick: () => this.select(key, true),
     }, cv, h('span', { class: 'cap' },
-      h('b', { text: `Record ${r.seq}` }),
+      h('b', { text: title }),
       r.ok ? h('span', { text: dv }) : h('span', { class: 'bad', text: `Failed: ${r.status}` }),
       r.ok ? h('span', { style: 'display:block', text: flags }) : null));
     const paint = () => renderBlock(cv, r, thumbFor(r, paint) || null);
@@ -124,16 +137,22 @@ export class Shelf {
     return h('li', {}, b);
   }
 
-  select(seq, user) {
-    this.selected = seq;
-    for (const b of this.list.querySelectorAll('.block')) b.setAttribute('aria-pressed', String(Number(b.dataset.seq) === seq));
-    const r = this.records.find((x) => x.seq === seq);
-    if (r) this.onSelect?.(r, user);
+  select(id, user) {
+    const r = pickRecord(this.records, id);
+    if (!r) return;
+    this.selected = recordKey(r);
+    for (const b of this.list.querySelectorAll('.block')) b.setAttribute('aria-pressed', String(b.dataset.file === this.selected));
+    this.onSelect?.(r, user);
   }
 
   /** Where the newest block will sit (for the drop). */
+  blockEl(seq) {
+    const blocks = [...this.list.querySelectorAll(`.block[data-seq="${seq}"]`)];
+    return blocks.find((b) => b.dataset.phase === 'full') || blocks[blocks.length - 1] || null;
+  }
+
   slot(seq) {
-    const b = this.list.querySelector(`.block[data-seq="${seq}"] canvas`);
+    const b = this.blockEl(seq)?.querySelector('canvas');
     if (!b) return null;
     const sc = this.list.parentElement;
     return {
@@ -152,7 +171,7 @@ export class Shelf {
   }
   land(seq) {
     this.landing = null;
-    const b = this.list.querySelector(`.block[data-seq="${seq}"]`);
+    const b = this.blockEl(seq);
     if (!b) return;
     b.classList.remove('landing');
     if (!reducedMotion()) {
@@ -196,7 +215,8 @@ export class Investigation {
   show(r) {
     this.rec = r;
     $('inv').hidden = false;
-    $('inv-title').textContent = `Record ${r.seq}`;
+    const phase = phaseLabel(r);
+    $('inv-title').textContent = phase ? `Record ${r.seq} ${phase}` : `Record ${r.seq}`;
     const v = $('inv-verdict');
     v.className = `verdict ${r.ok ? 'ok' : 'bad'}`;
     v.innerHTML = r.ok ? okIcon : badIcon;

@@ -5,6 +5,7 @@ import { $, h, signed, minus, reducedMotion } from './util.js';
 import { Hall, PLAN } from './hall.js';
 import { LineChart, ChartGroup, runs, fillTable } from './chart.js';
 import { Shelf, Investigation, keepThumb } from './shelf.js';
+import { pickRecord, recordKey, phaseLabel } from './records.js';
 import { Report } from './report.js';
 import { Tamper } from './security.js';
 
@@ -253,18 +254,18 @@ async function loadRecords({ fresh, tel } = {}) {
   loading = (async () => {
     let d;
     try { d = await (await fetch('/api/records')).json(); } catch (e) { d = { ok: false, error: e.message }; }
-    const rec = fresh ? d.records?.find((r) => r.seq === fresh) : null;
+    const rec = fresh != null ? pickRecord(d.records, fresh) : null;
     if (rec && CRASHES.has(scn) && !hall.seq && st.crashed === false) { st.crashed = true; hall.crash(); }
     if (rec && hall.busy() && hall.sealed(rec)) {
-      shelf.landing = rec.seq;
+      shelf.landing = recordKey(rec);
       shelf.set(d);
     } else {
       shelf.set(d);
       if (rec) {
-        shelf.select(rec.seq);
+        shelf.select(recordKey(rec));
         sealedNote(rec, tel);
       } else if (shelf.selected == null && d.records?.length) {
-        shelf.select(d.records[d.records.length - 1].seq);
+        shelf.select(recordKey(d.records[d.records.length - 1]));
       } else if (shelf.selected != null) {
         shelf.select(shelf.selected);
       }
@@ -279,9 +280,10 @@ function sealedNote(rec) {
   let verdict = 'sealed';
   if (t && st.onTime != null) {
     if (t.failed > st.failed) { note(`Record ${rec.seq} could not be sealed`, 'The recorder reported a failed write.', 'bad'); return; }
-    verdict = t.on_time > st.onTime ? 'sealed within the 150 ms deadline' : t.late > st.late ? 'sealed, but after the 150 ms deadline' : 'sealed';
+    verdict = t.on_time > st.onTime ? 'sealed within the 100 ms deadline' : t.late > st.late ? 'sealed, but after the 100 ms deadline' : 'sealed';
   }
-  note(`Record ${rec.seq} ${verdict}`, rec.locked ? 'Airbag fired, so the record is locked and can’t be overwritten.' : 'Below the airbag threshold, so it isn’t locked.', 'sealed', 9000);
+  const phase = phaseLabel(rec);
+  note(`Record ${rec.seq}${phase ? ' ' + phase : ''} ${verdict}`, rec.locked ? 'Airbag fired, so the record is locked and can’t be overwritten.' : 'Below the airbag threshold, so it isn’t locked.', 'sealed', 9000);
 }
 
 hall.onFreeze = (rec, thumb) => { keepThumb(rec, thumb); shelf.render(); };
