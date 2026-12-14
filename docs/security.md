@@ -19,7 +19,10 @@ The image-level details (accounts, the secpolgenerate config, the full demo tabl
 | Feed the recorder false data | open the vehicle bus `/amber_vbus` read-write |
 | Steal evidence | read `/dev/edr/1` and `/dev/edr/list` |
 | Stop the recorder | `kill(SIGKILL)` on `edr-recorder` |
+| Replace the recorder | open `/system/bin/edr-recorder` for writing |
+| Run its own code | run a program it copied to `/data/var/tmp` (hardened image) |
 | Starve the recorder | burn CPU on the recorder's core |
+| Drown the logs | a flood of requests to `/dev/edr` (hardened image) |
 
 **Trusted:** the QNX kernel and process manager, root, the image build, and the recorder itself.
 
@@ -78,7 +81,7 @@ Verified on the x86_64 VM: `pidin rmasks` shows runmask `0x1` on the recorder an
 
 ## The decoy's attempts and why each one fails
 
-One round is 9 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and goes to slogger2 (`slog2info -b decoy`).
+One round is 10 attempts on the open image and 12 on the hardened image. Each prints `decoy: <action> -> <errno> (blocked) mech=<mechanism>` and goes to slogger2 (`slog2info -b decoy`). The `mech=` tag names what refused it: `dac:0750`, `dac:0660`, `secpol:edr.read`, `procnto:ability.signal`, `fs:erofs` or `pathtrust`. The dashboard's tamper wall reads it.
 
 | # | Attempt | Result | What stops it |
 |---|---|---|---|
@@ -91,8 +94,13 @@ One round is 9 attempts. Each prints `decoy: <action> -> <errno> (blocked)` and 
 | 7 | `read /dev/edr/1` | `EPERM` | secpol: `edr:read` on `open` (and `edr:export` to read the bytes) |
 | 8 | `read /dev/edr/list` | `EPERM` | secpol: `edr:read` on `open` |
 | 9 | `kill edr-recorder pid <n> SIGKILL` | `EPERM` | secpol: the uids differ, so procnto asks for the `signal` ability, and the policy grants it to no Amber type (`secpolgenerate` logs `failed to use ability signal:9 as non-root`) |
+| 10 | `open /system/bin/edr-recorder O_WRONLY` (nothing is written) | open image: `EACCES`; hardened: `EROFS` | Open image: file permissions (`root:edr` 0750). Hardened image: `/system` is a signed QTD partition mounted read-only |
+| 11 | `exec /data/var/tmp/amber-payload.<pid>` (hardened image only) | `EPERM` | pathtrust: `/data` is not a trusted filesystem, and the decoy holds no `untrusted_exec` ability (see [hardened profile](#hardened-profile)) |
+| 12 | `flood /dev/edr/list` (200 opens per round at priority 7, hardened image only) | `EPERM` | secpol `edr:read`, as in 8. One line per flood. edr-mgr logs the denials rate limited per client, so the flood cannot push other denials out of its log |
 
-So 4 attempts are stopped by POSIX permissions, 4 by the secpol `edr` class and 1 by a secpol ability. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
+On the open image 4 attempts are stopped by POSIX permissions, 4 by the secpol `edr` class, 1 by a secpol ability and 1 by POSIX permissions on `/system`.
+
+The payload attack runs only where it must fail. At start-up the decoy copies its own program to `/data/var/tmp` and asks the kernel with `fchecktrust(CHECK_TRUST_EXEC)` whether it could run the copy. On the open image the answer is yes (no pathtrust), so the attack is left out and the console says `payload attack off`. It is never attempted where it would succeed. `infot_t` is allowed to connect to edr-mgr's channel on purpose, so its requests reach edr-mgr and are refused and logged there, not silently dropped.
 
 ### Killing the recorder
 
@@ -136,14 +144,48 @@ What a tombstone proves, and what it does not:
 - **It binds incomplete events at the store level.** A phase-1 tombstone with no phase-2 file fails the store check (`erased phase-1 file with no phase-2 file`), because an approved erase needs the phase-2 file and tombstones it first.
 - **It does not prove who authorised the erase.** A tombstone needs no key: anyone who can write to the store can turn a complete, unlocked event into tombstones, the same power as deleting it. And today the signing key sits on the store too (`/data/edr/.key`), so whoever can write the store as uid `edr`, as root or with the disk in hand can also re-sign records and tombstones as they like, unless the verifier pins a public key kept somewhere else (see the known limitations).
 
+## Hardened profile
+
+There are two images. The open image (`build/vm`) is the one the power-cut campaigns ran on. The hardened image (`build/vm-hardened`) has its own VM directory and its own evidence disk, and takes away the open image's three main limitations: the open-mode policy, the writable `/system` and the key that only the store itself vouches for. It uses only what SDP 8.0 ships: `mkqnximage --qtd=yes --pathtrust=yes --secpol=secure`, `mkqfs`, `fs-qtd.so` and `secpolcompile`.
+
+| Mechanism | What it does on the hardened image | How to see it on the target |
+|---|---|---|
+| QNX Trusted Disk (QTD) | `/system` (every Amber program, the scripts, the pinned key) is a QTD container signed at build time with an Ed448 key (`mkqfs qtd -H sha512-256 -S eddsa-448`). `fs-qtd.so` checks each block against the public key in the IFS, and the qnx6 filesystem inside is mounted read-only. | `df -g /system`: `/dev/hd0t185-fs`, `Flags: [noatime, rdonly, trusted]`. Writing there gives `Read-only file system` |
+| pathtrust | `procnto -qt`. Only the IFS and `/system` are trusted. A program on `/data` runs only for a process that holds `untrusted_exec`. | `cat /proc/config`: `pathtrust:1`; `mount -f`: `trusted` on `/` and `/system` only. The decoy's payload attack: `EPERM` |
+| secpol secure mode | No `secpolgenerate`. The policy pushed at boot is `amber.pol` plus [`platform-learned.pol`](../image/policy/platform-learned.pol), the platform's rules as secpolgenerate learned them on the hardened image in open mode while every demo path ran. Every type, platform and login types included, holds exactly its rules. | `ls /dev/secpolgenerate`: no such file |
+| Root's login type | `user_root_t` has `edr:read` and `edr:export`, not `erase`. In secure mode that binds root's ssh session too. | `edr-ctl erase 1` as root over ssh: `Operation not permitted`; edr-mgr logs `DENIED erase 1: no edr:erase (... euid 0 type 16/user_root_t)` |
+| Pinned recorder key | The public key is read once from the provisioned evidence disk and built into `/system/etc/amber/pubkey`, inside the signed partition. The boot check (`edr-verify -K -k`) and edr-mgr (`-k`) check every record against that copy, not against `/data/edr/pubkey`. | Console: `amber-verify: checking /data/edr against the key in /system/etc/amber/pubkey`, then `amber-verify: PASS` |
+| Recorder privilege drop | After `mlockall`, the key and the ticker, the recorder moves itself from `edr_t` to `edr_run_t` (`derive_type edr_t run edr_run_t`), which has no `mem_lock` and no `settypeid`. | `pidin -f ab_pUVn`: `edr_run_t 63f 60 60 system/bin/edr-recorder`; `pidin -p edr-recorder abilities`: `mem_lock --LI` (denied, locked) |
+| Client-driven priority inheritance | The decoy's flood runs at priority 7. edr-mgr runs at 10, but its receive thread serves each request at the client's priority, so the flood runs below everything else, not at edr-mgr's priority. The recorder (FIFO 63) is not touched by it. | `pidin -p edr-mgr -f ab_pUVnJ` during the flood: `edrmgr_run_t 7r`. A frontal crash recorded during the flood: phase 1 on time, `ticks_late=0`, `ticks_missed=0` |
+
+Build it (the hardened image never builds into `build/vm`):
+
+```
+PROFILE=hardened SECPOL=open image/build-image.sh build/vm-hardened   # first pass
+host/qemu/provision-edr-disk.sh build/vm-hardened                     # its own evidence disk; the recorder makes its key
+host/qemu/target.sh ssh 'cat /data/edr/pubkey' > build/vm-hardened/local/misc_files/amber_pubkey
+kill "$(cat build/vm-hardened/output/qemu.pid)"
+PROFILE=hardened SECPOL=secure image/build-image.sh build/vm-hardened # QTD, pathtrust, secure policy, key pinned
+host/qemu/run.sh build/vm-hardened
+```
+
+To learn the platform rules again (after an SDP or image change), boot the first-pass image, run every demo path, then save `cat /dev/secpolgenerate/policy` as `image/policy/platform-learned.pol` with the same two hand edits as its header describes. The QTD signing key pair is made on the host (`openssl genpkey -algorithm ed448`) in `build/vm-hardened/local/misc_files/`. It is never committed.
+
+Verified on the hardened VM (x86_64, secure mode, Dec 14): boot to `amber-verify: PASS` against the pinned key; the table above; a frontal crash sealed (phase 1 on time, both phases) and verified against the pinned key; the dashboard (`host/server.mjs`) read the records, the tamper wall and the ignition cycle over ssh; 153 of 153 decoy attempts over 11 kinds of attack denied, 0 allowed; SLM restarted a killed recorder (back in `edr_run_t`) and edr-mgr; a power cut (QEMU killed) and reboot ended in `amber-verify: PASS`; the erase table: `investigator_t` exports, its erase is refused for want of `edr:erase`, `edrmaint_t` is refused because event 1 is locked, `user_qnxuser_t` and `user_root_t` are refused for want of `edr:erase`, and `user_user1_t` and `infot_t` are refused `edr:read`.
+
 ## Known limitations
 
-These are stated in full in [`image/README.md`](../image/README.md#known-limitations). In short:
+The open image's limitations are stated in full in [`image/README.md`](../image/README.md#known-limitations). In short, for both images unless a line says otherwise:
 
-- **Open mode, not secure mode.** Platform and login types are unrestricted; the POSIX groups on `/dev/edr` are what bind them.
-- **Root is trusted.** Root can edit the policy, the store and the key.
-- **The pinned key is not an independent trust anchor.** It is written by the recorder at every start and sits on the same disk as the records, so whoever gets uid `edr`, root or the disk itself can replace `.key` and `pubkey` and re-sign the whole chain. A production system would provision the public key read-only in the IFS.
+- **Open image: open mode, not secure mode.** Platform and login types are unrestricted there; the POSIX groups on `/dev/edr` are what bind them. The hardened image runs in secure mode.
+- **Hardened image: the secure policy is learned, not designed.** `platform-learned.pol` holds what the platform did while the demo paths ran, and nothing else. A platform path that was not exercised (for example re-provisioning the evidence disk, or a USB stack: `iousb` fails with `Permission denied` on both images) may be refused in secure mode. It also grants what was used, not the least that would do: root's login type, for example, may send signals 9 and 15 and switch to every type the demo table uses.
+- **Hardened image: some abilities cannot be taken away per type.** `secpolcompile` gives every type the abilities procnto allows non-root processes by default (`spawn`, `fork`, `prot_exec`, `untrusted_exec` and others) and locks them. This policy language cannot deny one of them for one type, so `edr_run_t` can still spawn and fork. The recorder and edr-mgr also ask procnto to deny and lock the abilities they no longer need, but procnto ignores a change to an ability the policy locked (`procnto -bl`), so that request only matters on an image without a policy (`SECPOL=no`). For `untrusted_exec` the policy instead unlocks it for `infot_t` only, and the decoy's start-up (`-S`) denies and locks it before any attack code runs. It stands in for the app's launcher: SLM itself gets `Operation not permitted` when it tries to set a child's abilities. A real launcher must do this step, or pathtrust does not bind the app.
+- **Root is trusted.** On the open image root can edit the policy, the store and the key. On the hardened image root cannot change `/system` or the policy (it is in the IFS) and cannot erase through `/dev/edr`, but it still has euid 0 on the evidence disk: it can create files in `/data/edr` and read `.key` directly.
+- **The pinned key is not an independent trust anchor on the open image.** There it is written by the recorder at every start and sits on the same disk as the records, so whoever gets uid `edr`, root or the disk itself can replace `.key` and `pubkey` and re-sign the whole chain. The hardened image pins the public key in the signed `/system`, so replacing the key no longer works: records signed with another key fail the boot check and edr-mgr's check. Stealing the key still does: whoever reads `.key` (root, uid `edr`, the disk in hand) can sign records that pass. Keeping the private key in a secure element would close that.
+- **Hardened image: the chain of trust starts at the IFS, and the IFS is not verified.** QEMU here has no secure boot, so whoever can replace `ifs.bin` (on the host, or on the boot partition) can replace the QTD public key and the policy with it. The QTD private key sits in `build/` on the build machine, not in a signing service.
+- **Hardened image: a new evidence disk needs a new image.** Provisioning makes a new device key, so the image must be rebuilt with the new public key pinned (the build steps above). Until then every new record fails the boot check. Re-provisioning on the secure image itself has not been tested; use the first-pass (open) build for it.
 - **A cut-off tail is not detected.** Deleting the newest event, or only its phase-2 file, leaves a store that verifies and looks like a power cut (see [the hash chain](#hash-chain-signatures-and-key-pinning)). Catching it needs a monotonic counter or a sequence kept outside the store.
 - **A tombstone proves which record was erased and that it was not locked, not who erased it or why.** It needs no key, and the key that could sign a forgery sits on the same store (see [erase by tombstone](#erase-by-tombstone)).
+- **The power-cut campaigns ran on the open image.** The hardened image uses the same recorder, evidence disk layout and mount options, and one power cut on it ended in `amber-verify: PASS`, but no campaign has run on it.
 - **The simulator's command port is unauthenticated.** Anyone who can reach TCP 5555 can start a scenario and so make the recorder seal (and possibly lock) a crash that did not happen. The simulator stands in for the vehicle bus and is outside the evidence trust boundary. `infot_t` has no rule to reach the network stack, so the decoy cannot use it.
 - **Evidence disk size.** `/data/edr` is its own 64 MiB qnx6 disk (`/dev/hd1`), mounted `edr:edr` 0750, so filling `/data` through the world-writable `/tmp` no longer touches it, and only the recorder can write to it. The 16-file space reserve stays for the case where the evidence disk itself fills up; it covers a few events, not an unlimited number. The disk has 2,048 inodes, so it holds about 1,000 events (two files each) before it runs out of inodes, well before it runs out of blocks, and the reserve gives back blocks, not inodes.

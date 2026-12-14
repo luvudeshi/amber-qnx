@@ -59,6 +59,11 @@ Settings (environment variables):
 | `DATA_SIZE` | size in MiB | 60 |
 | `SKIP_COMPILE` | `1` skips the Amber build | not set |
 | `MKQNXIMAGE_ARGS` | extra `mkqnximage` options | none |
+| `PROFILE` | `open`, `hardened` (QTD-signed read-only `/system`, pathtrust, pinned key, decoy flood; never into `build/vm`) | `open` |
+| `LEARNED` | platform rules appended to `POLICY` | `policy/platform-learned.pol` when `SECPOL=secure` |
+| `PUBKEY` | recorder public key to pin in `/system/etc/amber/pubkey` | `<vm>/local/misc_files/amber_pubkey` with `PROFILE=hardened`, if present |
+
+The hardened image (`build/vm-hardened`, `PROFILE=hardened SECPOL=secure`) is described, with its build steps and limitations, in [docs/security.md](../docs/security.md#hardened-profile).
 
 If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns and builds the image without it.
 
@@ -185,7 +190,7 @@ To build a secure image:
 - **Denial log.** Denials go to edr-mgr's own slog2 buffer (`denials`, 16 pages), rate limited per client pid, request and reason (the first 3, then at 10, 100, 1000 repeats). Many distinct pids could still rotate it. The `infot_t` channel rule to edr-mgr stays so that the decoy's requests are visibly refused.
 - **iousb** fails under stock open mode ("Permission denied", `io_usb_t` needs `iofunc/exec`); unrelated to Amber.
 - **Power-Safe `/data` and `/data/edr`:** run `sync` before killing QEMU after manual edits. Records are fsynced by the recorder. `commit.log` is a human log: the recorder syncs each line after the record's commit (since 9485292), so a power cut can drop the newest line only if it lands between the record and its line.
-- Untested on target: `SECPOL=no`, `SLM=no`, `secure`, aarch64.
+- Untested on target: `SECPOL=no`, `SLM=no`, aarch64. `secure` is tested only with `PROFILE=hardened` (see docs/security.md).
 
 ## Verified on the x86_64 QEMU VM (SECPOL=open, SLM=yes)
 

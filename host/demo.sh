@@ -23,7 +23,11 @@
 #   host/demo.sh scenes highway hard-brake frontal
 #
 # Safe to re-run: what is already running is reused, not restarted.
-# Settings: AMBER_VM (VM dir, default build/vm), AMBER_MODEL (default
+# The video uses the hardened image (build/vm-hardened: signed read-only
+# /system, pathtrust, secure-mode policy) when it is built; build/vm, the open
+# image, is the fallback. Without AMBER_VM, demo.sh checks whichever of the two
+# is running (only one may run at a time: both use ports 2222 and 5555).
+# Settings: AMBER_VM (VM dir, default as above), AMBER_MODEL (default
 # qwen2.5:3b), OLLAMA_URL (default http://127.0.0.1:11434), AMBER_DEMO_TEL
 # (--host telemetry port, default 5655), AMBER_SSH_PORT (VM ssh, default 2222).
 # SPDX-License-Identifier: Apache-2.0
@@ -46,7 +50,12 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$PORT" ] && ! [[ "$PORT" =~ ^[0-9]+$ ]]; then echo "demo.sh: --port needs a number" >&2; exit 2; fi
 
-VM="${AMBER_VM:-$ROOT/build/vm}"
+qemu_up() { local f="$1/output/qemu.pid"; [ -f "$f" ] && ps -p "$(cat "$f" 2>/dev/null)" -o comm= 2>/dev/null | grep -q qemu; }
+if [ -n "${AMBER_VM:-}" ]; then VM="$AMBER_VM"
+elif qemu_up "$ROOT/build/vm-hardened"; then VM="$ROOT/build/vm-hardened"
+elif qemu_up "$ROOT/build/vm"; then VM="$ROOT/build/vm"
+elif [ -f "$ROOT/build/vm-hardened/output/ifs.bin" ]; then VM="$ROOT/build/vm-hardened"
+else VM="$ROOT/build/vm"; fi
 MODEL="${AMBER_MODEL:-qwen2.5:3b}"
 OLLAMA="${OLLAMA_URL:-http://127.0.0.1:11434}"
 HOST_TEL="${AMBER_DEMO_TEL:-5655}"
@@ -112,6 +121,11 @@ if [ $HOSTMODE = 0 ]; then
   [ -f "$VM/output/qemu.pid" ] && qpid="$(cat "$VM/output/qemu.pid" 2>/dev/null || true)"
   if alive "$qpid"; then
     ok "QEMU is running (pid $qpid, $VM)"
+    case "$VM" in
+      *vm-hardened*) ok "hardened image: the one the video uses" ;;
+      *) [ -f "$ROOT/build/vm-hardened/output/ifs.bin" ] &&
+           warn "this is the open image (fallback); the video uses build/vm-hardened. Stop this VM, then: host/qemu/run.sh build/vm-hardened" ;;
+    esac
     if listening "$SSH_PORT"; then ok "ssh forward is listening on 127.0.0.1:$SSH_PORT"
     else bad "nothing listens on 127.0.0.1:$SSH_PORT; the VM may still be booting"; fi
     if [ -f "$VM/output/console.log" ]; then
@@ -119,6 +133,9 @@ if [ $HOSTMODE = 0 ]; then
         || warn "no 'amber-verify: PASS' in the console log yet (still booting, or the boot check failed)"
       grep -q 'edr-recorder: armed' "$VM/output/console.log" && ok "recorder armed (console log)" \
         || warn "no 'edr-recorder: armed' in the console log yet"
+      if grep -q 'against the key in /system/etc/amber/pubkey' "$VM/output/console.log"; then
+        ok "boot check used the key pinned in the signed /system"
+      fi
     fi
     if [ "${AMBER_DEMO_NO_SSH:-0}" != 1 ]; then
       procs="$("$ROOT/host/qemu/target.sh" ssh 'pidin -f an 2>/dev/null' 2>/dev/null || true)"
@@ -130,9 +147,9 @@ if [ $HOSTMODE = 0 ]; then
       fi
     fi
   else
-    bad "the QNX VM is not running. Boot it (about half a minute), then run this again:"
-    hint "host/qemu/run.sh $([ "$VM" = "$ROOT/build/vm" ] && echo build/vm || echo "$VM")"
-    hint "(no image yet? image/build-image.sh builds build/vm first)"
+    bad "the QNX VM is not running. Boot it, then run this again:"
+    hint "host/qemu/run.sh ${VM#"$ROOT"/}"
+    hint "(no image yet? image/build-image.sh builds build/vm; docs/security.md says how to build build/vm-hardened)"
   fi
 else
   echo "${B}Host-only stack${N}"
