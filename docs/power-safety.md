@@ -38,7 +38,7 @@ One crash produces up to two files on the same hash chain:
 
 The phase-2 file's `prev_hash` is the phase-1 file's hash, and the next event chains to the newest file of this one. So the chain is intact whether or not phase 2 made it to the disk.
 
-The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts. The `commit.log` line is written and synced after the commit, outside the deadline clock, so a power cut right after a record does not lose it.
+The recorder starts the deadline clock before it freezes the rings, so the deadline covers freezing, sealing and committing. Each phase-1 commit is counted as on time or late (`commits_on_time`, `commits_late` on the vehicle bus, `result=ON_TIME|LATE` in `/data/edr/commit.log`). The dashboard shows those counts. The `commit.log` line is written and synced after the commit, outside the deadline clock. Before f93e860 it was only appended, so a power cut could take the newest line even when the record had survived; now only a cut in the short gap between the record and its line can.
 
 If phase 2 fails after phase 1 has committed, the sequence number is still used up: the next event commits as N+1, and the chain continues from the phase-1 file.
 
