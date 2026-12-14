@@ -7,7 +7,7 @@ Amber is six small QNX programs, a few boot scripts and host tools. The parts th
 | Process | Scheduling | Runs as | Role |
 |---|---|---|---|
 | [`vehicle-sim`](../src/vehicle-sim/main.c) | Main loop `SCHED_FIFO` 20; telemetry thread at the default priority | `vsim` (62), group `vbus` (64), secpol type `sim_t` | Steps the vehicle model every 10 ms and publishes one sample per tick on the vehicle bus. Serves JSON telemetry over TCP (20 lines a second) and accepts `scenario <name>` commands. |
-| [`edr-recorder`](../src/edr-recorder/main.c) | `SCHED_FIFO` 63 (the highest priority a non-root process may use by default), `mlockall()`, pinned to CPU 0 | `edr` (60), groups `edr`, `vbus`, type `edr_t` | Drains the bus every 10 ms, keeps the pre-crash rings, detects the event, seals and commits the two record files. No networking. The loop allocates no memory of its own: rings and records are static, and the `commit.log` line is written with `open`/`write` from a stack buffer after the deadline clock stops. |
+| [`edr-recorder`](../src/edr-recorder/main.c) | `SCHED_FIFO` 63 (the highest priority a non-root process may use by default), `mlockall()`, pinned to CPU 0 | `edr` (60), groups `edr`, `vbus`, type `edr_t` | Drains the bus every 10 ms, keeps the 20.3 s pre-crash history, detects the event, seals and commits the two record files. No networking. The loop allocates no memory of its own: the history and the records are static, and the `commit.log` line is written with `open`/`write` from a stack buffer after the deadline clock stops. |
 | [`edr-verify`](../src/edr-verify/main.c) | Default, once at boot (`amber-verify` SLM component) | `edr` (60), type `edr_t` | Removes interrupted commits (`.tmp`), checks every file, signature and chain link, prints the verdict on the console. Also used by the host tools (`-j`). |
 | [`edr-mgr`](../src/edr-mgr/main.c) | Default (single-threaded resource manager) | `edrmgr` (61), groups `edrmgr`, `edr`; type `edrmgr_t`, then `edrmgr_run_t` | The only sanctioned way to read evidence: a read-only resource manager at `/dev/edr` that checks every request against the custom secpol class `edr { read export erase }`. |
 | [`decoy-infotainment`](../src/decoy-infotainment/main.c) | `SCHED_RR` 10, pinned to CPU 0 (SLM runmask, and the burner thread pins itself with `ThreadCtl(_NTO_TCTL_RUNMASK)`), a CPU burner thread at 50 % duty | `infot` (63), type `infot_t` | A stand-in for a compromised infotainment app on the same ECU. Every 5 s it makes 9 attempts to delete, alter, steal or spoof evidence, and to kill `edr-recorder` with `SIGKILL`. Every attempt must fail. |
@@ -69,16 +69,18 @@ Both real-time loops use [`plat_ticker_start()` / `plat_ticker_wait()`](../src/c
 
 On the development host the same functions fall back to `nanosleep()`, so the whole pipeline runs and is tested on a Mac or Linux machine.
 
-### 3. Ring buffers
+### 3. Pre-crash history
 
-[`src/common/recorder.c`](../src/common/recorder.c) keeps two fixed-size rings ([`ringbuf.c`](../src/common/ringbuf.c), no allocation):
+[`src/common/recorder.c`](../src/common/recorder.c) keeps one fixed-size history of the last 20.3 s at 100 Hz (2,030 samples, static, no allocation). At the trigger it copies two pre-crash windows out of it, both ending exactly at time zero:
 
-- the last 5 s at 100 Hz (500 samples),
-- the last 20 s at 10 Hz (200 samples, every tenth sample).
+- `pre[]`: the last 5 s at 100 Hz (500 samples),
+- `pre10[]`: every tenth sample back to -19.9 s (200 samples at 10 Hz).
 
 ### 4. Trigger
 
-[`src/common/crash_detect.c`](../src/common/crash_detect.c) keeps the delta-V increment of the last 15 samples (150 ms) and fires when their sum reaches 8 km/h in magnitude, the Part 563 event threshold. The sum is recomputed from the 15 values each time, so float error cannot build up. Time zero is the first sample of that 150 ms window.
+[`src/common/crash_detect.c`](../src/common/crash_detect.c) keeps the delta-V increment of the last 15 samples (150 ms) and fires when their sum reaches 8 km/h in magnitude, the Part 563 event threshold. The sum is recomputed from the 15 values each time, so float error cannot build up.
+
+Time zero follows Part 563's continuously running algorithm: it is the start of the first 20 ms interval in which delta-V exceeds 0.8 km/h, so ordinary braking does not set it and a crash pulse sets it at its onset (never more than the trigger window before the triggering sample). The recorded delta-V is cumulative from time zero. End of event is the first point after time zero where the delta-V within 20 ms is 0.8 km/h or less again; the maximum delta-V is taken over 0 to 300 ms or end of event plus 30 ms, whichever is shorter.
 
 A 1 s hold-off after each event keeps one crash from being recorded twice.
 
@@ -86,15 +88,15 @@ A 1 s hold-off after each event keeps one crash from being recorded twice.
 
 The recorder state machine is `ARMED → COMMITTING (phase 1) → CAPTURING → COMMITTING (phase 2) → ARMED`.
 
-- **Phase 1, at the trigger.** The recorder notes the time (before the ring freeze, so the deadline covers freeze, seal and commit), copies both rings and the delta-V so far into the record, seals it and commits `event_N_pre.edr`. It must be durable within `EDR_PHASE1_DEADLINE_MS` (100 ms). The recorder prints `CRASH_START seq=N` on its console just before this commit, which is what the plug-pull harness waits for.
-- **Capturing.** Delta-V keeps accumulating until it covers 0 to 250 ms after time zero (26 points).
+- **Phase 1, at the trigger.** The recorder notes the time (before the ring freeze, so the deadline covers freeze, seal and commit), copies both pre-crash windows and the delta-V since time zero into the record, seals it and commits `event_N_pre.edr`. It must be durable within `EDR_PHASE1_DEADLINE_MS` (100 ms). The recorder prints `CRASH_START seq=N` on its console just before this commit, which is what the plug-pull harness waits for.
+- **Capturing.** Delta-V keeps accumulating until it covers 0 to 250 ms after time zero (26 stored points), or up to 300 ms if the event has not ended by then, for the maximum delta-V.
 - **Phase 2.** The recorder commits `event_N_full.edr`: the same pre-crash data plus the whole 250 ms pulse. Its `prev_hash` is the hash of the phase-1 file, so both files sit on the same chain.
 
 The phase-1 commit, `fsync` included, runs inside the recorder's 10 ms loop on purpose: the record is durable before the loop does anything else. Meanwhile the simulator keeps publishing into the 256-sample bus ring, and on the next ticks the recorder drains everything new (up to 64 samples a tick), so no sample is lost unless it falls more than the ring behind (`samples_overrun`).
 
 If power fails before phase 2, the phase-1 file alone is a valid, verifiable record. The recorder counts phase-1 commits as on time or late against the deadline (`commits_on_time`, `commits_late`) and failed commits as `commits_failed`. Those counters go to the bus, the dashboard and `commit.log`.
 
-Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`, and edr-mgr refuses to erase a locked event. <!-- WS1: reword once format v3 lands --> Two gaps are being fixed in the record format: the lock is decided on the delta-V seen so far, so an event whose power died before phase 2 (phase-1 file only, decided near the 8 km/h trigger) is stored unlocked; and the verifier does not yet re-check the flags of an erase tombstone, so a writer of the store could turn a locked record into a tombstone that passes. See [security.md](security.md#erase-by-tombstone).
+Any record whose largest delta-V reaches 25 km/h (the simulated airbag threshold) is flagged `AIRBAG` and `LOCKED`, and edr-mgr refuses to erase a locked event. <!-- WS1: reword once format v3 lands --> Two gaps are being fixed in the record format: the lock is decided on the delta-V seen so far, so an event whose power died before phase 2 (phase-1 file only, sealed at the trigger, around 8 km/h) is stored unlocked; and the verifier does not yet re-check the flags of an erase tombstone, so a writer of the store could turn a locked record into a tombstone that passes. See [security.md](security.md#erase-by-tombstone).
 
 ### 6. Store
 

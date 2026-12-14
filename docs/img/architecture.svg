@@ -41,7 +41,7 @@
 <text x="783" y="298" font-family="BC" font-size="30" fill="#2A1405" text-anchor="start">edr-recorder</text>
 <text x="783" y="326" font-family="B" font-size="17" fill="#5A2A06" text-anchor="start">SCHED_FIFO 63, mlockall</text>
 <text x="783" y="349" font-family="B" font-size="17" fill="#5A2A06" text-anchor="start">user edr, type edr_t</text>
-<text x="783" y="372" font-family="B" font-size="17" fill="#5A2A06" text-anchor="start">rings, trigger, seal</text>
+<text x="783" y="372" font-family="B" font-size="17" fill="#5A2A06" text-anchor="start">20 s history, trigger, seal</text>
 <path d="M1166,264 A127.0,14 0 0 1 1420,264 V462 A127.0,14 0 0 1 1166,462 Z" fill="#112D35" stroke="#F29A1E" stroke-width="1.5"/>
 <ellipse cx="1293.0" cy="264" rx="127.0" ry="14" fill="#1A3B44" stroke="#F29A1E" stroke-width="1.5"/>
 <text x="1182" y="302" font-family="BC" font-size="26" fill="#FFF0C8" text-anchor="start">Evidence disk</text>

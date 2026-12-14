@@ -80,7 +80,7 @@ All five screenshots come from the QNX 8.0 target in QEMU (x86_64): records read
 | Process | Priority and policy | Role | QNX features |
 |---|---|---|---|
 | `vehicle-sim` | `SCHED_FIFO` 20 | Simulated car: 100 Hz samples on the vehicle bus, TCP telemetry, scenario commands | Timer pulse on a private channel, `/dev/shmem` |
-| `edr-recorder` | `SCHED_FIFO` 63, `mlockall`, CPU 0 | Pre-crash rings, Part 563 trigger, two-phase sealed commit | `timer_create` + `MsgReceivePulse`, `ClockCycles`, `mem_lock` ability, SLM runmask, fs-qnx6 |
+| `edr-recorder` | `SCHED_FIFO` 63, `mlockall`, CPU 0 | 20 s pre-crash history, Part 563 trigger, two-phase sealed commit | `timer_create` + `MsgReceivePulse`, `ClockCycles`, `mem_lock` ability, SLM runmask, fs-qnx6 |
 | `edr-verify` | Default, once at boot | Removes interrupted commits, verifies every file and chain link | SLM one-shot component |
 | `edr-mgr` | Default | Read-only `/dev/edr` resource manager: list, export, guarded erase | `resmgr`/`iofunc`, custom `devctl`, `secpol_resmgr_attach`, `secpol_check_permission`, `secpol_transition_type`, slogger2 |
 | `decoy-infotainment` | `SCHED_RR` 10, CPU 0, CPU burner | A compromised app that attacks the evidence and tries to kill the recorder | Runs as restricted secpol type `infot_t` (no `signal` ability), `ThreadCtl` runmask |
