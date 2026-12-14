@@ -539,6 +539,23 @@ button.quiet:hover { background: var(--plaster); }
   .pc-cell { width: 18px; height: 24px; }
 }
 
+/* phone, 3D hall: the labels over the picture are light on dark; the slow-motion clock
+   stays visible during the replay but small, top-left, clear of the impact */
+@media (max-width: 760px) {
+  .hall.three { background: var(--plaster); }
+  .hall.three .hall-top { color: #EEEFEB; text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 10px rgba(0,0,0,.6); }
+  .hall.three .scn-clock, .hall.three .rec-track li { color: #C9CDD2; }
+  .hall.three .rec-track li.cur { color: #fff; }
+  .hall.three .rec-track li span::before { border-color: #C9CDD2; }
+  .hall.three .rec-track li.done span::before { background: #C9CDD2; }
+  .hall.three .rec-track li + li::before { background: rgba(255,255,255,.4); }
+  .hall.three.camera .hall-top { visibility: visible; }
+  .hall.three.camera .rec-track { visibility: hidden; }
+  .hall.three .slowmo { margin-top: 2px; }
+  .hall.three .slowmo-clock { font-size: 30px; color: #fff; }
+  .hall.three .slowmo-sub { font-size: 11px; color: #C9CDD2; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
   .pc-state i { animation: none; }
