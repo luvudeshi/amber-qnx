@@ -1,0 +1,9 @@
+build/
+image/output/
+host/torture/results/
+*.o
+.DS_Store
+node_modules/
+# never commit QNX credentials or SDK files
+.amber-qsc.*
+qnx-installers/

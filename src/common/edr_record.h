@@ -1,0 +1,87 @@
+/*
+ * Amber - EDR record format, sealing (hash chain + signature) and checking.
+ *
+ * Each record is a fixed-size little-endian binary blob (14,312 bytes):
+ *   header | 500 pre-crash samples | 26 delta-V points | hash | signature
+ *
+ *   hash = BLAKE2b-256(all bytes before `hash`)  -- includes prev_hash, so the
+ *          records form a hash chain: altering or deleting any record breaks
+ *          every later link.
+ *   sig  = EdDSA (Curve25519 + BLAKE2b, Monocypher) over `hash`, made with the
+ *          recorder's device key; proves the record came from the recorder.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#ifndef AMBER_EDR_RECORD_H
+#define AMBER_EDR_RECORD_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "edr_types.h"
+
+#define EDR_MAGIC        "AMBEREDR"
+#define EDR_VERSION      1u
+
+#define EDR_FLAG_LOCKED  0x1u   /* may never be overwritten (airbag event) */
+#define EDR_FLAG_AIRBAG  0x2u   /* simulated frontal airbag deployment     */
+
+#define EDR_EVENT_LONGITUDINAL 1u
+
+typedef struct {
+    char         magic[8];
+    uint32_t     version;
+    uint32_t     seq;             /* 1, 2, 3, ... no gaps                    */
+    uint32_t     event_type;
+    uint32_t     flags;
+    uint32_t     ignition_cycle;
+    uint32_t     time_zero_ms;    /* sim time of event time zero             */
+    uint32_t     n_pre;           /* valid entries in pre[] (oldest first)   */
+    uint32_t     n_dv;            /* valid entries in dv_kmh[]               */
+    float        max_dv_kmh;      /* signed value of largest |delta-V|       */
+    uint32_t     max_dv_time_ms;  /* ms after time zero                      */
+    uint8_t      prev_hash[32];   /* hash of record seq-1 (zeros for seq 1)  */
+    uint8_t      signer_pub[32];  /* recorder public key                     */
+    edr_sample_t pre[EDR_PRE_SAMPLES];
+    float        dv_kmh[EDR_DV_POINTS]; /* cumulative delta-V at 0,10..250 ms */
+    uint8_t      hash[32];
+    uint8_t      sig[64];
+} edr_record_t;
+
+#define EDR_RECORD_SIZE 14312u
+_Static_assert(sizeof(edr_record_t) == EDR_RECORD_SIZE, "record layout changed");
+_Static_assert(offsetof(edr_record_t, hash) == EDR_RECORD_SIZE - 96, "hash offset");
+
+typedef enum {
+    EDR_OK = 0,
+    EDR_ERR_MAGIC,      /* not an Amber record                    */
+    EDR_ERR_VERSION,
+    EDR_ERR_FIELDS,     /* counts out of range                    */
+    EDR_ERR_HASH,       /* contents altered after sealing         */
+    EDR_ERR_SIG,        /* signature invalid                      */
+    EDR_ERR_KEY,        /* signed by a key other than the pinned  */
+    EDR_ERR_CHAIN,      /* prev_hash does not match prior record  */
+    EDR_ERR_GAP,        /* a sequence number is missing (deleted) */
+    EDR_ERR_IO,
+    EDR_ERR_SIZE,       /* truncated / wrong length               */
+} edr_status_t;
+
+const char *edr_status_str(edr_status_t st);
+
+/* Fill magic/version/seq/prev_hash and zero the rest. */
+void edr_record_init(edr_record_t *r, uint32_t seq, const uint8_t prev_hash[32]);
+
+/* Compute hash over the record body, then sign it. */
+void edr_record_seal(edr_record_t *r, const uint8_t secret_key[64],
+                     const uint8_t public_key[32]);
+
+/* Check one record on its own (magic, fields, hash, signature).
+ * If pinned_pub is non-NULL the signer must be that key. */
+edr_status_t edr_record_check(const edr_record_t *r, const uint8_t *pinned_pub);
+
+/* Derive a device key pair from a 32-byte seed (seed is not modified). */
+void edr_keypair_from_seed(const uint8_t seed[32], uint8_t secret_key[64],
+                           uint8_t public_key[32]);
+
+void edr_hex(const uint8_t *in, size_t n, char *out /* 2n+1 */);
+
+#endif

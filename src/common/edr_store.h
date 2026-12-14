@@ -1,0 +1,54 @@
+/*
+ * Amber - record storage on the QNX Power-Safe filesystem (fs-qnx6).
+ *
+ * Commit protocol for one record (crash/power-cut safe):
+ *   1. write   event_NNNNNN.tmp
+ *   2. fsync   the .tmp file      -> fs-qnx6 takes a snapshot: data durable
+ *   3. rename  .tmp -> .edr       -> atomic: the record appears all-or-nothing
+ *   4. fsync   the directory      -> snapshot again: the rename is durable
+ * fs-qnx6 is copy-on-write, so after a power cut the disk holds either the
+ * previous snapshot or the new one, never a torn mix. A leftover .tmp means the
+ * cut happened before step 3; edr-verify removes it ("cleanly absent").
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#ifndef AMBER_EDR_STORE_H
+#define AMBER_EDR_STORE_H
+
+#include <stdint.h>
+#include "edr_record.h"
+
+#define EDR_MAX_RECORDS 4096
+
+/* Write record r as <dir>/event_<seq>.edr using the commit protocol.
+ * Returns 0 or -errno. */
+int edr_store_commit(const char *dir, const edr_record_t *r);
+
+/* Load a record file. Returns EDR_OK, EDR_ERR_IO or EDR_ERR_SIZE. */
+edr_status_t edr_store_load(const char *path, edr_record_t *out);
+
+/* Sorted list of committed sequence numbers in dir. Returns count or -errno. */
+int edr_store_scan(const char *dir, uint32_t *seqs, int max);
+
+/* Remove leftover *.tmp files (interrupted commits). Returns count removed. */
+int edr_store_cleanup_tmp(const char *dir);
+
+void edr_store_path(const char *dir, uint32_t seq, char *out, size_t n);
+
+/* Load the device key from <dir>/.key (32-byte seed, mode 0400), creating it
+ * from /dev/urandom if absent; also writes <dir>/pubkey. Returns 0 / -errno. */
+int edr_key_load_or_create(const char *dir, uint8_t secret_key[64],
+                           uint8_t public_key[32]);
+
+/* Read <file> containing a 32-byte public key. Returns 0 / -errno. */
+int edr_pubkey_load(const char *file, uint8_t public_key[32]);
+
+/* Verify every record in dir: each record alone, the hash chain and the
+ * sequence (no gaps). Calls cb for each record. Returns the number of
+ * failures (0 = everything verified). */
+typedef void (*edr_verify_cb)(void *ctx, uint32_t seq, const char *path,
+                              const edr_record_t *r, edr_status_t st);
+int edr_store_verify_all(const char *dir, const uint8_t *pinned_pub,
+                         edr_verify_cb cb, void *ctx);
+
+#endif

@@ -1,0 +1,88 @@
+/* Storage: commit protocol, chain verification, tamper and deletion detection,
+ * leftover .tmp cleanup.  SPDX-License-Identifier: Apache-2.0 */
+#include "check.h"
+#include "edr_store.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+
+static edr_record_t r;
+static uint8_t sk[64], pk[32];
+static uint8_t prev[32];
+
+static void commit(const char *dir, uint32_t seq)
+{
+    edr_record_init(&r, seq, prev);
+    r.n_pre = 1;
+    r.pre[0].speed_kmh = (float)seq;
+    edr_record_seal(&r, sk, pk);
+    CHECK(edr_store_commit(dir, &r) == 0);
+    memcpy(prev, r.hash, 32);
+}
+
+static int fails_at;
+static void cb(void *ctx, uint32_t seq, const char *path, const edr_record_t *rec, edr_status_t st)
+{
+    (void)ctx; (void)path; (void)rec;
+    if (st != EDR_OK && !fails_at)
+        fails_at = (int)seq;
+}
+
+static int verify(const char *dir)
+{
+    fails_at = 0;
+    return edr_store_verify_all(dir, pk, cb, NULL);
+}
+
+int main(void)
+{
+    char dir[256], path[512];
+    test_tmpdir(dir, sizeof dir, "store");
+
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    uint8_t pk_again[32], sk_again[64];
+    CHECK(edr_key_load_or_create(dir, sk_again, pk_again) == 0);
+    CHECK(memcmp(pk, pk_again, 32) == 0);       /* key persists */
+
+    for (uint32_t s = 1; s <= 5; s++)
+        commit(dir, s);
+    CHECK(verify(dir) == 0);
+
+    uint32_t seqs[16];
+    CHECK(edr_store_scan(dir, seqs, 16) == 5);
+
+    /* leftover .tmp from an interrupted commit is removed, chain still OK */
+    snprintf(path, sizeof path, "%s/event_000006.tmp", dir);
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    CHECK(fd >= 0); if (fd >= 0) { (void)write(fd, "partial", 7); close(fd); }
+    CHECK(edr_store_cleanup_tmp(dir) == 1);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(verify(dir) == 0);
+
+    /* flip one byte in record 3 -> record 3 fails (hash) and so does 4 (chain) */
+    edr_store_path(dir, 3, path, sizeof path);
+    chmod(path, 0644);
+    fd = open(path, O_RDWR);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        uint8_t b;
+        lseek(fd, 200, SEEK_SET); (void)read(fd, &b, 1);
+        b ^= 0x01;
+        lseek(fd, 200, SEEK_SET); (void)write(fd, &b, 1);
+        close(fd);
+    }
+    CHECK(verify(dir) >= 1);
+    CHECK_MSG(fails_at == 3, "first failure at %d", fails_at);
+
+    /* deleting a record is detected as a gap */
+    test_tmpdir(dir, sizeof dir, "store_gap");
+    memset(prev, 0, 32);
+    CHECK(edr_key_load_or_create(dir, sk, pk) == 0);
+    for (uint32_t s = 1; s <= 4; s++)
+        commit(dir, s);
+    edr_store_path(dir, 2, path, sizeof path);
+    CHECK(unlink(path) == 0);
+    CHECK(verify(dir) >= 1);
+    CHECK_MSG(fails_at == 3, "gap reported at %d", fails_at);
+    CHECK_DONE();
+}
