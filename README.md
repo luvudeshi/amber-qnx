@@ -19,7 +19,7 @@ The dashboard (`node host/server.mjs`, then http://127.0.0.1:8563/) shows the si
 
 | | |
 |---|---|
-| ![A frontal crash on the QNX target: record 79 is sealed within the 100 ms deadline, its phase-1 and full files sit at the end of the shelf](docs/img/crash-sealed-shelf.jpg) | ![The investigation sheet: verified signature and chain, speed and steering before time zero, delta-V during the crash](docs/img/investigation.jpg) |
+| ![A frontal crash on the QNX target: record 80 is sealed within the 100 ms deadline, its phase-1 and full files sit at the end of the shelf](docs/img/crash-sealed-shelf.jpg) | ![The investigation sheet: verified signature and chain, speed and steering before time zero, delta-V during the crash](docs/img/investigation.jpg) |
 | A frontal crash. The record is sealed at the trigger and again after the 250 ms pulse; both files verify. | One record: facts, the 5 s and 20 s pre-crash windows and the delta-V curve. |
 | ![The AI reconstruction: each sentence carries fact citations; a sentence the checker removed is shown struck through with its reason](docs/img/ai-reconstruction.jpg) | ![Tamper attempts: every attempt by the infotainment decoy is denied, including its attempt to kill edr-recorder](docs/img/tamper-wall.jpg) |
 | The AI reconstruction. Every sentence cites facts; the checker removed one it could not match. | Tamper attempts: all nine kinds are denied, including the kill of `edr-recorder`. |
