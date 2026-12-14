@@ -107,7 +107,7 @@ export const OUTCOME = {
 export const PHASE1 = {
   ON_TIME: 'Phase 1 sealed on time',
   LATE: 'Phase 1 sealed late',
-  NONE: 'No phase 1 seal',
+  NONE: 'Phase 1 verdict not logged',
   FAILED: 'Phase 1 seal failed',
 };
 

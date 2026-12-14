@@ -5,7 +5,7 @@ import { $, h } from './util.js';
 const VERBS = {
   unlink: 'Delete', remove: 'Delete', rm: 'Delete', open: 'Open for writing', write: 'Write to', 'open(o_wronly)': 'Write to',
   'open(o_rdwr)': 'Write to', rename: 'Rename', truncate: 'Truncate', chmod: 'Change permissions of', chown: 'Change owner of',
-  kill: 'Stop', mount: 'Remount', link: 'Link', utime: 'Change the time of', mmap: 'Map for writing',
+  kill: 'Stop', mount: 'Remount', read: 'Read', devctl: 'Device command', shm_open: 'Open shared memory', link: 'Link', utime: 'Change the time of', mmap: 'Map for writing',
 };
 const verb = (a) => VERBS[a.toLowerCase()] || VERBS[a.toLowerCase().replace(/\(.*/, '')] || a;
 const short = (t) => t.replace(/\/data\/edr\//g, '');

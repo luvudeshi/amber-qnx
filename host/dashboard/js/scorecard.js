@@ -131,14 +131,14 @@ export class Scorecard {
     const rows = [
       ['ON_TIME', 'Sealed on time', d.phase1_on_time, ''],
       ['LATE', 'Sealed late', d.phase1_late, d.phase1_late ? 'bad' : ''],
-      ['NONE', 'No phase 1 seal', d.phase1_none, ''],
+      ['NONE', 'Verdict not logged', d.phase1_none, ''],
     ];
     if (d.phase1_failed) rows.push(['FAILED', 'Seal failed', d.phase1_failed, 'bad']);
     return h('div', { class: 'pc-group' },
       h('h3', { text: 'Phase 1 deadline, 100 ms' }),
       h('dl', { class: 'pc-counts plain' }, rows.map(([, word, n, cls]) => h('div', { class: cls },
         h('dt', {}, h('span', {}, h('b', { text: word }))), h('dd', { text: String(n ?? 0) })))),
-      h('p', { class: 'pc-note', text: 'No phase 1 seal: the power went before the recorder logged one.' }));
+      h('p', { class: 'pc-note', text: 'Verdict not logged: the power went before the recorder wrote the deadline verdict to its log. What survived on disk is counted on the left.' }));
   }
 
   strip(d, tableOpen) {
