@@ -133,12 +133,19 @@ export function crushable(mat, U, role = 'outer') {
           #endif
           diffuseColor.rgb *= 1.0 - 0.75 * clamp(vCrease, 0.0, 1.0) - 0.15 * vCrushK;
           roughnessFactor = mix(roughnessFactor, 0.62, 0.6 * vCrushK);
-          // paint cracks and flakes off along the sharpest folds: grey primer and bare steel show through
-          float nz = amberNoise(vCarP * 38.0) * 0.6 + amberNoise(vCarP * 110.0) * 0.4;
-          amberChip = smoothstep(0.8, 0.86, nz * 0.5 + 0.6 * clamp(vCrease, 0.0, 1.0) * vCrushK);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.24, 0.235), amberChip * 0.75);
-          metalnessFactor = mix(metalnessFactor, 0.85, amberChip * 0.7);
-          roughnessFactor = mix(roughnessFactor, 0.45, amberChip);
+          // paint chips off at the sharpest folds: small flakes of grey primer, each with a dark
+          // broken edge, more of them where the metal folded harder (car-space noise, so they
+          // stay put on the panel)
+          float fold = clamp(vCrease, 0.0, 1.0) * vCrushK;
+          float cn = amberNoise(vCarP * 70.0) * 0.7 + amberNoise(vCarP * 160.0 + 2.3) * 0.3;
+          float ct = 0.9 - 0.22 * fold, on = step(0.1, fold);
+          float flake = smoothstep(ct, ct + 0.02, cn) * on;
+          float rim = clamp(smoothstep(ct - 0.035, ct, cn) * on - flake, 0.0, 1.0);
+          amberChip = max(flake, rim);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.33, 0.33, 0.32), flake * 0.9);
+          diffuseColor.rgb *= 1.0 - 0.7 * rim;
+          metalnessFactor = mix(metalnessFactor, 0.2, amberChip * 0.8);
+          roughnessFactor = mix(roughnessFactor, 0.7, amberChip);
         }`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
         #ifdef USE_CLEARCOAT

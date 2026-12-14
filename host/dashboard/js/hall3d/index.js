@@ -530,7 +530,9 @@ export class Hall3D extends Hall {
         st.impactZone.visible = true;
         st.impactZone.position.copy(obstacle.pos);
         st.impactZone.rotation.y = obstacle.psi;
-        const near = clamp(1 - (obstacle.gap ?? 0) / 40, 0, 1);
+        // the impact zone's lights: already on (low) when the approach shot begins, so the barrier
+        // or the stopped car reads in the foreground; full as the car arrives
+        const near = clamp(1 - (obstacle.gap ?? 0) / 60, 0.35, 1);
         st.izSpot.intensity = 55 * near;
       }
     }
