@@ -1058,18 +1058,27 @@ export function runVerify(cmd, cwd) {
 export async function reconstruct(verify, { seq, model = DEFAULT_MODEL, url = DEFAULT_OLLAMA, allowUnpinned = false } = {}) {
   const recs = Array.isArray(verify.records) ? verify.records : [];
   if (!recs.length) throw new Error(`no records in ${verify.dir ?? 'verify output'}`);
-  // Two-phase commit: one event may have a phase-1 'pre' file (written at the
-  // trigger) and a phase-2 'full' file (after the 250 ms pulse). Reconstruct
-  // from the full record when it exists; fall back to pre-only.
+  // Two-phase commit: one event may have a phase-1 'pre' file and a phase-2
+  // 'full' file. Prefer the full file when it still holds vehicle data. An
+  // erase tombstone (erased: true, ok: true) has no samples; skip it when the
+  // other phase file is still a record, and refuse when every file is a tombstone.
   const want = seq !== undefined ? seq : Math.max(...recs.map((r) => r.seq));
   const same = recs.filter((r) => r.seq === want);
-  const rec = same.find((r) => r.phase === 'full') || same[0];
+  const holdsData = (r) => r.erased !== true;
+  const rec = same.find((r) => r.phase === 'full' && holdsData(r))
+    || same.find(holdsData)
+    || same.find((r) => r.phase === 'full')
+    || same[0];
   if (!rec) throw new Error(`record seq ${seq} not found (have ${[...new Set(recs.map((r) => r.seq))].join(', ')})`);
-  const base = { seq: rec.seq, phase: rec.phase || 'full', file: rec.file, status: rec.status, ok: rec.ok === true, dir: verify.dir };
+  const base = { seq: rec.seq, phase: rec.phase || 'full', file: rec.file, status: rec.status, ok: rec.ok === true, erased: rec.erased === true, dir: verify.dir };
   if (rec.ok !== true) {
     return { refused: true, record: base,
       message: `Record ${rec.seq} (${rec.file}) FAILED integrity verification: ${rec.status}. ` +
         'Its contents cannot be trusted, so no reconstruction is produced.' };
+  }
+  if (rec.erased === true) {
+    return { refused: true, record: base,
+      message: `Record ${rec.seq} (${rec.file}) is an erase tombstone. The vehicle data was removed and the hash chain was kept, so no reconstruction is produced.` };
   }
   const pinned = verify.key_pinned === true;
   if (!pinned && !allowUnpinned) {
@@ -1088,6 +1097,10 @@ export async function reconstruct(verify, { seq, model = DEFAULT_MODEL, url = DE
   if (!pinned) {
     notes.push('Signer key NOT pinned (--allow-unpinned): the signature is valid only against the key embedded in the record. ' +
       'Authenticity is NOT established; a record signed with any key would pass.');
+  }
+  const tombs = same.filter((r) => r !== rec && r.erased === true);
+  if (tombs.length) {
+    notes.push(`File ${tombs.map((r) => r.file).join(', ')} is an erase tombstone: its vehicle data was removed. This reconstruction uses ${rec.file}.`);
   }
   if (othersFailed.length || verify.failures > 0) {
     notes.push(`edr-verify reported ${Math.max(verify.failures || 0, othersFailed.length)} failed record(s) in this store: ` +
@@ -1147,7 +1160,8 @@ export function renderMarkdown(rep) {
   const L = [];
   if (rep.refused) {
     L.push(`# Amber EDR record ${rep.record.seq}: reconstruction refused`, '');
-    L.push(`**Integrity: ${rep.record.status === 'signer key not pinned' ? 'NOT ESTABLISHED' : 'FAILED'} (${rep.record.status})**`, '');
+    const kind = rep.record.status === 'signer key not pinned' ? 'NOT ESTABLISHED' : rep.record.erased ? 'ERASED' : 'FAILED';
+    L.push(`**Integrity: ${kind} (${rep.record.status})**`, '');
     L.push(mdText(rep.message), '');
     return L.join('\n');
   }

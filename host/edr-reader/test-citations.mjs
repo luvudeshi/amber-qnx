@@ -405,6 +405,33 @@ t('unpinned signer key is refused unless --allow-unpinned', async () => {
   assert.equal(ok2.refused, false);
   assert.match(renderMarkdown(ok2), /authenticity NOT established/);
 });
+t('an erase tombstone is refused, and a live phase-1 file is used when phase 2 was erased', async () => {
+  const tomb = { ...synth(), phase: 'full', file: 'event_000003_full.edr', erased: true,
+    status: 'ERASED (tombstone, chain intact)', ok: true, pre: { n: 0, t_ms: [] }, dv_kmh: [] };
+  const gone = await reconstruct(verifyOf([tomb]), { url: 'http://127.0.0.1:9' });
+  assert.equal(gone.refused, true);
+  assert.match(gone.message, /erase tombstone/);
+  assert.match(renderMarkdown(gone), /Integrity: ERASED/);
+  assert.doesNotMatch(renderMarkdown(gone), /Integrity: FAILED/);
+  const pre = synth();
+  pre.phase = 'pre';
+  pre.file = 'event_000003_pre.edr';
+  const live = await reconstruct(verifyOf([pre, tomb]), { url: 'http://127.0.0.1:9' });
+  assert.equal(live.refused, false);
+  assert.equal(live.record.file, 'event_000003_pre.edr');
+  assert.match(renderMarkdown(live), /event\\_000003\\_full\.edr is an erase tombstone/);
+  assert.match(renderMarkdown(live), /phase 1 record/);
+});
+t('a failed phase-2 file is refused even when phase 1 verified', async () => {
+  const pre = synth();
+  pre.phase = 'pre';
+  pre.file = 'event_000003_pre.edr';
+  const bad = { ...synth(), phase: 'full', file: 'event_000003_full.edr', ok: false, status: 'hash mismatch (record altered)' };
+  const rep = await reconstruct(verifyOf([pre, bad]), { url: 'http://127.0.0.1:9' });
+  assert.equal(rep.refused, true);
+  assert.match(rep.message, /FAILED integrity/);
+  assert.match(rep.record.file, /_full\.edr/);
+});
 t('failed records elsewhere in the store are reported', async () => {
   const bad = { ...synth(), seq: 1, ok: false, status: 'hash mismatch (record altered)' };
   const rep = await reconstruct(verifyOf([bad, synth()], { failures: 1 }), { url: 'http://127.0.0.1:9' });
