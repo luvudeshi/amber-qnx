@@ -27,6 +27,7 @@ const PAL_LIGHT = { SPEED: '#2F5BD3', ACCEL: '#A23B72', INK: '#24272C', DVC: '#B
 const V_SCALE = 1 / 20;                   // arrow metres per km/h
 const A_SCALE = 2;                        // arrow metres per g (live)
 const A_SCALE_CRASH = 0.12;               // arrow metres per g (crash)
+const ARROW_LIFT = 0.32;                  // the arrows start this far over the roof (m)
 const UP = new THREE.Vector3(0, 1, 0);
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
@@ -199,7 +200,7 @@ export class Hall3D extends Hall {
     this.after = null; this.pendingAfter = null; this.pendingRetry = null;
     this.marks?.clear();
     this.shards?.clear();
-    this.potholeHit = 0; this.bump = null;
+    this.potholeHit = 0; this.bump = null; this.potT = null;
     this.body?.reset();
     this.camCut = true;
   }
@@ -490,6 +491,7 @@ export class Hall3D extends Hall {
     car.root.rotation.y = carPsi;
     car.pose({
       spin: this.spin, steerWheel: crashFrame ? 0 : (m?.steer || 0), roadWheel: crashFrame ? 0 : (m?.steer || 0) / 15,
+      wheelDrop: crashFrame || rm ? null : this.potholeDrop(now),
       pitch: this.pitch, roll: this.roll, heave, brake: crashFrame ? 1 : brake, crushF, crushR: 0,
       // the rims smear into rotational blur above about 30 km/h (a camera effect, not data)
       blur: crashFrame || rm ? 0 : clamp((this.v - 30) / 50, 0, 1),
@@ -565,6 +567,29 @@ export class Hall3D extends Hall {
     }
   }
 
+  /**
+   * The left wheels in the pothole (illustration): each tyre drops about 5 cm while it is over
+   * the hole (by where it is, so the drop lines up with the hole), is thrown up a little as it
+   * climbs out against the far edge, and the spring settles. [FL, FR, RL, RR] in metres, or null.
+   */
+  potholeDrop(now) {
+    if (!this.potT || PLAN[this.scn]?.kind !== 'pothole') return null;
+    const gap = this.gapM();
+    if (gap == null) return null;
+    const HALF = 0.45;                                   // the hole is 0.9 m long
+    const one = (off, t0) => {
+      const u = off / HALF;                              // -1 at the near edge, +1 at the far edge
+      if (u > -1 && u < 1) return 0.05 * Math.sin(((u + 1) / 2) * Math.PI) ** 0.6;
+      if (u >= 1 && t0 != null) {
+        const e = (now - t0) / 1000 - 2 * HALF / Math.max(1, this.v / 3.6);
+        if (e > 0 && e < 0.6) return -0.014 * Math.exp(-e * 9) * Math.sin(e * 30);
+      }
+      return 0;
+    };
+    const f = one(-gap, this.potT[0]), r = one(-gap - CAR.wheelbase, this.potT[1]);
+    return f || r ? [f, 0, r, 0] : null;
+  }
+
   /** The vehicle dynamics row on the instrument card (hud.js, when it has it): measured or by stated formula. */
   feedDynamics(m) {
     const h = this.hud;
@@ -588,6 +613,8 @@ export class Hall3D extends Hall {
     if (plan.kind === 'pothole') {
       if (gap < -6 || gap > 90) return null;
       // left wheels go through it; the jolt (illustration) when each axle drops in
+      if (gap <= 0.45 && !this.potT) this.potT = [performance.now(), null];
+      if (gap <= 0.45 - CAR.wheelbase && this.potT && this.potT[1] == null) this.potT[1] = performance.now();
       if (gap <= 0 && !this.potholeHit) { this.potholeHit = 1; this.bump = { t: performance.now(), a: 1 }; }
       if (gap <= -CAR.wheelbase && this.potholeHit === 1) { this.potholeHit = 2; this.bump = { t: performance.now(), a: 0.7 }; }
       return { kind: 'pothole', pos: new THREE.Vector3(carPos.x + 0.98, 0, 1.49 + gap), psi: 0, gap };
@@ -688,15 +715,15 @@ export class Hall3D extends Hall {
       k = 3;
     } else if (this.diveShot(ob)) {
       // braking hard (no obstacle close): low and wide at the front corner, so the nose dive,
-      // the ABS skids and the smoke read; or the pothole: low at the left wheels
+      // the ABS skids and the smoke read; or the pothole: low on the side of the wheels that drop in
       const pot = ob && ob.kind === 'pothole' && ob.gap != null && ob.gap < 30 && ob.gap > -8;
       const shot = pot ? 'pothole' : 'dive';
       if (this.shot !== shot) cut = true;
       this.shot = shot;
-      const o = pot ? [-5.4, 0.5, 2.2] : [4.3, 0.55, 5.4], t = pot ? [-0.6, 0.35, 0.4] : [0, 0.5, 0.2];
+      const o = pot ? [5.0, 0.95, 2.6] : [4.3, 0.55, 5.4], t = pot ? [0.6, 0.25, 0.5] : [0, 0.5, 0.2];
       pos = cpos.clone().addScaledVector(n, o[0]).add(new THREE.Vector3(0, o[1], 0)).addScaledVector(d, o[2]);
       tgt = cpos.clone().addScaledVector(n, t[0]).add(new THREE.Vector3(0, t[1], 0)).addScaledVector(d, t[2]);
-      fov = fovFor(pot ? 8.5 : 9.5, pos.distanceTo(tgt));
+      fov = fovFor(pot ? 6.8 : 9.5, pos.distanceTo(tgt));
       k = 3.2;
     } else {
       // tracking shots: low chase, front three-quarter, profile, high rear three-quarter
@@ -899,16 +926,22 @@ export class Hall3D extends Hall {
     const d = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
     const n = new THREE.Vector3(d.z, 0, -d.x);
     const cg = car.localToWorld(CAR.cg.clone());
+    // the arrows start over the roof, straight above the centre of gravity (a dashed line drops
+    // to the CG mark), so they read against the hall and never run through the paint
+    const top = cg.clone(); top.y = car.position.y + CAR.height + ARROW_LIFT;
     const P = (v) => this.project(v, W, H);
+    // a tight shot that cuts off the roof: no arrows (they would start out of the picture)
+    const T0 = P(top), topIn = T0.ok && T0.x > 0 && T0.x < W && T0.y > 28 && T0.y < H - 8;
     const m = this.tel;
     const crashFrame = s || this.after;
     if (s && s.phase === 'drop') return;
     if (!crashFrame && m) {
       // live: velocity and acceleration at the centre of gravity
-      if (this.v > 0.5) this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, this.v * V_SCALE)), SPEED, `${Math.round(this.v)} km/h`);
       const a = new THREE.Vector3().addScaledVector(d, this.axS * A_SCALE).addScaledVector(n, this.ayS * A_SCALE);
-      if (a.length() > 0.08) this.arrow(g, P(cg), P(cg.clone().add(a)), ACCEL, `${minus(Math.hypot(this.axS, this.ayS).toFixed(2))} g`);
-      this.cgMark(g, P(cg));
+      const showV = topIn && this.v > 0.5, showA = topIn && a.length() > 0.08;
+      this.cgMark(g, P(cg), (showV || showA) ? P(top) : null);
+      if (showV) this.arrow(g, P(top), P(top.clone().addScaledVector(d, this.v * V_SCALE)), SPEED, `${Math.round(this.v)} km/h`);
+      if (showA) this.arrow(g, P(top), P(top.clone().add(a)), ACCEL, `${minus(Math.hypot(this.axS, this.ayS).toFixed(2))} g`);
       // stopping distance on the floor, and the scripted obstacle
       const ob = this.obstacle;
       const crashTest = ob && ob.kind !== 'pothole';
@@ -939,10 +972,10 @@ export class Hall3D extends Hall {
       if (s) {
         // during the replay only: the record's velocity and deceleration at the cursor
         const v = Pp.v0 + at(Pp.dv, ms);
-        this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, Math.max(0, v) * V_SCALE)), SPEED, `${v.toFixed(1)} km/h`);
+        this.cgMark(g, P(cg), topIn ? P(top) : null);
+        if (topIn) this.arrow(g, P(top), P(top.clone().addScaledVector(d, Math.max(0, v) * V_SCALE)), SPEED, `${v.toFixed(1)} km/h`);
         const gi = ms > 0 ? Pp.g[Math.min(Pp.n - 1, Math.max(1, Math.ceil(ms / 10)))] : 0;
-        if (Math.abs(gi) > 0.3) this.arrow(g, P(cg), P(cg.clone().addScaledVector(d, gi * A_SCALE_CRASH)), ACCEL, `${Math.abs(gi).toFixed(1)} g`, true);
-        this.cgMark(g, P(cg));
+        if (topIn && Math.abs(gi) > 0.3) this.arrow(g, P(top), P(top.clone().addScaledVector(d, gi * A_SCALE_CRASH)), ACCEL, `${Math.abs(gi).toFixed(1)} g`, true);
       }
       // the floor ruler: car travel from the impact point
       const O = sq.O, dd = sq.d, nn = sq.n;
@@ -966,11 +999,24 @@ export class Hall3D extends Hall {
     }
   }
 
-  cgMark(g, p) {
+  /** The CG mark; with up, a dashed leader from it to where the arrows start, over the roof. */
+  cgMark(g, p, up = null) {
     if (!p.ok) return;
     const r = 7;
     g.save();
     const INK = '#24272C';
+    if (up && up.ok && Math.hypot(up.x - p.x, up.y - p.y) > r + 4) {
+      const L = Math.hypot(up.x - p.x, up.y - p.y), ux = (up.x - p.x) / L, uy = (up.y - p.y) / L;
+      g.lineCap = 'round';
+      g.setLineDash([3, 4]);
+      for (const [col, w] of [[this.C.HALO, 3.5], [this.C.INK, 1.4]]) {
+        g.strokeStyle = col; g.lineWidth = w;
+        g.beginPath(); g.moveTo(p.x + ux * (r + 1), p.y + uy * (r + 1)); g.lineTo(up.x, up.y); g.stroke();
+      }
+      g.setLineDash([]);
+      g.fillStyle = this.C.HALO; g.beginPath(); g.arc(up.x, up.y, 4.5, 0, 7); g.fill();
+      g.fillStyle = this.C.INK; g.beginPath(); g.arc(up.x, up.y, 2.8, 0, 7); g.fill();
+    }
     g.fillStyle = '#F2C200'; g.beginPath(); g.arc(p.x, p.y, r, 0, 7); g.fill();
     g.fillStyle = INK;
     g.beginPath(); g.moveTo(p.x, p.y); g.arc(p.x, p.y, r, -Math.PI / 2, 0); g.closePath(); g.fill();
@@ -1037,8 +1083,9 @@ export class Hall3D extends Hall {
     if (this.seq) return;
     const P = this.after?.P;
     if (P?.v) { this.hud.setMode('crash'); this.hud.updateCrash(P, P.end, true); return; }   // the record's physics stay up until the next test
-    this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now());
+    // the dynamics row first, so the card draws it from this very sample (no 50 ms lag behind the live card)
     this.feedDynamics(m);
+    this.hud.setMode('live'); this.hud.updateLive(m, dv150(this.axHist), performance.now());
   }
 
   finish(s) {

@@ -271,6 +271,7 @@ export class CarRig {
     });
     for (const [m, role] of crushMats) crushable(m, this.U, role);
     this.wheelZ = this.wheels.map((w) => w.pivot.position.z);
+    this.wheelY = this.wheels.map((w) => w.pivot.position.y);
     // a rotational-blur disc on each wheel's outer face, faded in with speed (see pose: blur)
     this.blurMat = new THREE.MeshBasicMaterial({ map: rimBlurTexture(), transparent: true, opacity: 0, depthWrite: false, toneMapped: true });
     car.updateMatrixWorld(true);
@@ -413,6 +414,9 @@ export class CarRig {
     const wr = cR * ur * ur * (1.5 - 0.5 * ur);
     this.U.uWheelShiftR.value = wr;
     for (let i = 2; i < 4; i++) this.wheels[i].pivot.position.z = this.wheelZ[i] + wr;
+    // a wheel dropping into a hole (o.wheelDrop: metres down per wheel, FL FR RL RR); the floor
+    // hides the part of the tyre below it, so it reads as the tyre going into the hole
+    for (let i = 0; i < 4; i++) this.wheels[i].pivot.position.y = this.wheelY[i] - (o.wheelDrop?.[i] || 0);
     // the headlamps break at first contact
     if (this.headlight) {
       const broken = cF > 0.03;

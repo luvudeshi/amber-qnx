@@ -4,7 +4,7 @@
  * deceleration, energy absorbed, travel, occupant). Quiet type, no timings
  * other than crash-relative physics time from the record.
  * SPDX-License-Identifier: Apache-2.0 */
-import { h, minus } from '../util.js';
+import { h, minus, signed as signedCard } from '../util.js';
 import {
   MASS_KG, TRIGGER_KMH, LOCK_KMH, energyPerKg, stopping, at,
   yawRateDps, slipAngle, bodyAttitude, roadWheelDeg, STEER_RATIO, WHEELBASE_M, LF_M, LR_M, C_REAR_NPR, ROLL_DEG_PER_G, PITCH_DEG_PER_G,
@@ -37,12 +37,9 @@ const CSS = `
   .ph3 .ph-row, .ph3 .ph-row dt, .ph3 .ph-sub { min-width: 0; overflow-wrap: anywhere; }
   .ph3 .ph-dyn { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 10px;
     margin: 2px 0 0; padding-top: 8px; border-top: 1px solid var(--g-rule, rgba(255,255,255,.16)); }
-  .ph3 .ph-dyn h4 { grid-column: 1 / -1; margin: 0; font: 600 11px/1 var(--f-ui, inherit); letter-spacing: .08em; text-transform: uppercase; color: var(--g-ink-2);
-    display: flex; justify-content: space-between; gap: 8px; }
-  .ph3 .ph-dyn h4 small { font: 500 10.5px/1 var(--f-ui, inherit); letter-spacing: 0; text-transform: none; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph3 .ph-dyn h4 { grid-column: 1 / -1; margin: 0; font: 600 12.5px/1.2 var(--f-ui, inherit); color: var(--g-ink); }
   .ph3 .dy { min-width: 0; cursor: help; }
   .ph3 .dy dt { font-size: 11.5px; color: var(--g-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ph3 .dy dt i { font-style: normal; opacity: .7; font-size: 10px; letter-spacing: .04em; margin-left: 3px; }
   .ph3 .dy dd { margin: 0; display: flex; align-items: baseline; gap: 3px; white-space: nowrap; }
   .ph3 .dy b { font: 700 19px/1.05 var(--f-num); font-variant-numeric: tabular-nums; color: var(--g-ink); }
   .ph3 .dy span { font: 600 13px var(--f-num); color: var(--g-ink-2); }
@@ -61,7 +58,6 @@ const CSS = `
   .ph3 .ph-list { gap: 5px; }
   .ph3 .ph-list.two { gap: 6px 10px; margin-top: 4px; }
   .ph3 .ph-row { cursor: help; }
-  .ph3 .ph-dyn h4 small { display: none; }
   .ph3 .dy b { font-size: 17px; }
   .ph3 .ph-dyn { gap: 5px 8px; padding-top: 6px; }
   .ph3 .ph-legend { margin-top: 6px; padding-top: 5px; gap: 2px 10px; font-size: 11px; }
@@ -90,11 +86,11 @@ export class Hud {
       h('dt', { text: label }),
       h('dd', {}, h('b', { id, text: '–' }), unit ? h('span', { class: 'ph-unit', text: unit }) : null),
       subId ? h('dd', { class: 'ph-sub', id: subId }) : null);
-    const dyn = (label, id, unit, kind, wheel = false) => {
+    const dyn = (label, id, unit, wheel = false) => {
       const dd = h('dd', {});
       if (wheel) { const w = h('span', { class: 'wheel' }); w.innerHTML = WHEEL_SVG; dd.append(w); }
       dd.append(h('b', { id, text: '–' }), h('span', { text: unit }));
-      return h('div', { class: 'dy', id: id + '-row' }, h('dt', {}, label, kind ? h('i', { text: kind }) : null), dd);
+      return h('div', { class: 'dy', id: id + '-row' }, h('dt', { text: label }), dd);
     };
     injectCss();
     this.gg = h('canvas', { class: 'ph-gg', 'aria-hidden': 'true' });
@@ -106,13 +102,13 @@ export class Hud {
         row('Kinetic energy', 'ph-ke', 'J/kg', 'ph-ke2'),
         row('Distance to stop', 'ph-stop', 'm', 'ph-stop2'),
         h('div', { class: 'ph-row ph-trig', title: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }, h('dt', { text: 'Speed change in 150 ms' }), h('dd', {}, this.gauge), h('dd', { class: 'ph-sub', text: 'Estimate from 20 Hz telemetry; the recorder triggers at 8 km/h' }))),
-      this.dynEl = h('dl', { class: 'ph-dyn' }, h('h4', { title: 'Steering and lateral g are telemetry. calc: derived from telemetry by a stated formula. model: a single-track model with assumed car geometry.' }, 'Vehicle dynamics', h('small', { text: 'calc: from telemetry · model: assumed car' })),
-        dyn('Steering', 'dy-steer', '°', '', true),
-        dyn('Lateral', 'dy-lat', 'g', ''),
-        dyn('Yaw rate', 'dy-yaw', '°/s', 'calc'),
-        dyn('Body slip', 'dy-slip', '°', 'model'),
-        dyn('Roll', 'dy-roll', '°', 'model'),
-        dyn('Pitch', 'dy-pitch', '°', 'model')));
+      this.dynEl = h('dl', { class: 'ph-dyn' }, h('h4', { title: 'Top row: measured by the car (yaw rate is worked out from lateral g and speed when the car does not send it). Bottom row: a single-track model with assumed car geometry.' }, 'Vehicle dynamics'),
+        dyn('Steering', 'dy-steer', '°', true),
+        dyn('Sideways', 'dy-lat', 'g'),
+        dyn('Yaw rate', 'dy-yaw', '°/s'),
+        dyn('Body slip', 'dy-slip', '°'),
+        dyn('Roll', 'dy-roll', '°'),
+        dyn('Pitch', 'dy-pitch', '°')));
     this.crash = h('section', { class: 'ph-crash', hidden: true },
       h('div', { class: 'ph-dvwrap' }, h('p', { class: 'ph-cap', id: 'ph-dvcap', text: 'Delta-V from the sealed record, km/h' }), this.dv),
       h('dl', { class: 'ph-list two' },
@@ -136,7 +132,7 @@ export class Hud {
   setNote(kind) {
     const t = kind === 'crash'
       ? `Crush, dummy, airbag and debris are illustrations driven by the sealed delta-V. The airbag is a simulated threshold; none is fitted.`
-      : `Arrows: 1 m per 20 km/h, 2 m per g. Body pitch, roll and slip are model values from assumed car geometry; the body motion is an illustration.`;
+      : `Arrows: 1 m per 20 km/h, 2 m per g. Body slip, roll and pitch come from a model with assumed car geometry; the body motion is an illustration.${this.yawCalc ? ' Yaw rate is worked out from sideways g and speed.' : ''}`;
     set(this.note, t);
   }
 
@@ -183,8 +179,9 @@ export class Hud {
     const fin = (x) => typeof x === 'number' && Number.isFinite(x);
     const d = this.dynIn && now - this.dynIn.t < 600 ? this.dynIn : {};
     const v = Number(m.v) || 0;
-    const steer = fin(d.steerDeg) ? d.steerDeg : Number(m.steer) || 0;
-    const lat = fin(d.latG) ? d.latG : Number(m.ay) || 0;
+    // steering and sideways g: the very sample the live card shows, unsmoothed, so the two agree
+    const steer = Number(m.steer) || 0;
+    const lat = Number(m.ay) || 0;
     const yawTel = fin(m.yaw_rate_dps) ? m.yaw_rate_dps : fin(m.yaw) ? m.yaw : null;
     const yawMeasured = d.yawMeasured === true || (!fin(d.yawRateDps) && yawTel != null);
     const yaw = fin(d.yawRateDps) ? d.yawRateDps : yawTel != null ? yawTel : yawRateDps(lat, v);
@@ -192,17 +189,17 @@ export class Hud {
     const att = bodyAttitude(Number(m.ax) || 0, lat);
     const roll = fin(d.rollDeg) ? d.rollDeg : att.rollDeg;
     const pitch = fin(d.pitchDeg) ? d.pitchDeg : att.pitchDeg;
-    const put = (id, val, dp, tip, hot = false) => {
-      set($(id), signed(val, dp));
+    const put = (id, val, dp, tip, hot = false, text = null) => {
+      set($(id), text ?? signed(val, dp));
       const r = $(id + '-row'); if (r.title !== tip) r.title = tip;
       r.classList.toggle('hot', hot);
     };
     const rw = roadWheelDeg(steer);
     const wheel = this.dynEl.querySelector('.wheel');
     if (wheel) wheel.style.transform = `rotate(${(-steer).toFixed(1)}deg)`;
-    put('dy-steer', steer, 0, `Steering-wheel angle from telemetry, + is left. Road wheels about ${num(rw, 1)}° (÷ ${STEER_RATIO}, assumed ratio).`);
-    put('dy-lat', lat, 2, 'Lateral acceleration from telemetry, g.', Math.abs(lat) > 0.6);
-    this.dynEl.querySelector('#dy-yaw-row i').textContent = yawMeasured ? '' : 'calc';
+    put('dy-steer', steer, 0, `Steering-wheel angle from telemetry, positive is left. Road wheels about ${num(rw, 1)}° (÷ ${STEER_RATIO}, assumed ratio).`, false, minus(steer.toFixed(0)));
+    put('dy-lat', lat, 2, 'Sideways (lateral) acceleration from telemetry, g.', Math.abs(lat) > 0.6, signedCard(lat, 2));
+    if (this.yawCalc !== !yawMeasured) { this.yawCalc = !yawMeasured; if (this.mode === 'live') this.setNote('live'); }
     put('dy-yaw', yaw, 1, yawMeasured ? 'Yaw rate from telemetry, degrees per second.'
       : `Yaw rate ψ′ = a_y·g / v (steady cornering), from the measured lateral g and speed.`);
     put('dy-slip', slip, 1, `Body slip β, the angle between where the car points and where it travels. Single-track model: β = a_y·(l_r / v² − m·l_f / (C_r·L)), with assumed L ${WHEELBASE_M} m, l_f ${LF_M} m, l_r ${num(LR_M, 1)} m, m ${num(MASS_KG)} kg, C_r ${num(C_REAR_NPR / 1000)} kN/rad.`, Math.abs(slip) > 3);

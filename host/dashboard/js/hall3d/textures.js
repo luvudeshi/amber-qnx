@@ -223,8 +223,23 @@ export function potholeTexture() {
   const pts = [];
   for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2, rr = S * (0.36 + r() * 0.08); pts.push([S / 2 + Math.cos(a) * rr, S / 2 + Math.sin(a) * rr * 0.8]); }
   const path = (k) => { g.beginPath(); pts.forEach(([x, y], i) => { const px = S / 2 + (x - S / 2) * k, py = S / 2 + (y - S / 2) * k; i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.closePath(); };
+  // a ring of crumbled, lighter concrete around the break
   path(1.12); g.fillStyle = 'rgba(120,118,112,.55)'; g.fill();
-  path(1.0); g.fillStyle = '#1d1c1a'; g.fill();
-  for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(${90 + r() * 60},${88 + r() * 60},${84 + r() * 60},.5)`; const a = r() * 6.28, rr = r() * S * 0.33; g.fillRect(S / 2 + Math.cos(a) * rr, S / 2 + Math.sin(a) * rr * 0.8, 2 + r() * 4, 2 + r() * 4); }
+  // the hole: dark, darkest under the lip (the walls in their own shadow), a little lighter
+  // on the gravel at the bottom, so it reads as a few centimetres deep and not as a stain
+  g.save();
+  path(1.0); g.clip();
+  const gr = g.createRadialGradient(S / 2, S / 2 + 6, 4, S / 2, S / 2, S * 0.42);
+  gr.addColorStop(0, '#34312C'); gr.addColorStop(0.55, '#211F1C'); gr.addColorStop(0.85, '#0F0E0D'); gr.addColorStop(1, '#070707');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  // the near wall in deeper shadow (a crescent along one side)
+  g.globalAlpha = 0.6; g.fillStyle = '#000';
+  g.beginPath(); g.ellipse(S / 2, S / 2 - S * 0.09, S * 0.36, S * 0.24, 0, Math.PI, 2 * Math.PI); g.fill();
+  g.globalAlpha = 1;
+  for (let i = 0; i < 140; i++) { const k = 55 + r() * 55; g.fillStyle = `rgba(${k},${k - 2},${k - 5},.45)`; const a = r() * 6.28, rr = r() * S * 0.26; g.fillRect(S / 2 + Math.cos(a) * rr, S / 2 + 10 + Math.sin(a) * rr * 0.7, 1.5 + r() * 3, 1.5 + r() * 3); }
+  g.restore();
+  // the broken lip catches the light on the far side
+  g.strokeStyle = 'rgba(176,172,164,.55)'; g.lineWidth = 2.2;
+  g.save(); g.beginPath(); g.rect(0, S / 2, S, S / 2); g.clip(); path(1.0); g.stroke(); g.restore();
   return tex(c);
 }

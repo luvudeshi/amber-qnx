@@ -294,12 +294,12 @@ export class Stage {
     const S = this.scene;
     // polished concrete: the worn-floor PBR set, sealed (lower roughness) and mirrored
     const floorMat = new THREE.MeshStandardMaterial({ map: fd, normalMap: fn, normalScale: new THREE.Vector2(0.16, 0.16), roughnessMap: fa, aoMap: fa, aoMapIntensity: 0.8, roughness: 0.5, envMapIntensity: 0.32, metalness: 0, color: new THREE.Color('#74726D') });
-    const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, tReflDepth: { value: this.mirror.rt.depthTexture }, uReflMat: { value: this.mirror.matrix }, uReflInv: { value: this.mirror.inv }, uReflOn: { value: 1 }, uBlurX: { value: 0 }, uReflTexel: { value: new THREE.Vector2(1 / 16, 1 / 16) } };
+    const refl = this.floorRefl = { tReflect: { value: this.mirror.rt.texture }, tReflDepth: { value: this.mirror.rt.depthTexture }, uReflMat: { value: this.mirror.matrix }, uReflInv: { value: this.mirror.inv }, uReflOn: { value: 1 }, uBlurX: { value: 0 }, uDirSpec: { value: 0.6 }, uLampRough: { value: 0.62 }, uReflTexel: { value: new THREE.Vector2(1 / 16, 1 / 16) } };
     floorMat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, refl);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform sampler2D tReflDepth; uniform mat4 uReflMat; uniform mat4 uReflInv; uniform float uReflOn; uniform float uBlurX; uniform vec2 uReflTexel;\nfloat vhash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(vhash(i), vhash(i + vec2(1.0, 0.0)), f.x), mix(vhash(i + vec2(0.0, 1.0)), vhash(i + 1.0), f.x), f.y); }')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos; uniform sampler2D tReflect; uniform sampler2D tReflDepth; uniform mat4 uReflMat; uniform mat4 uReflInv; uniform float uReflOn; uniform float uBlurX; uniform float uDirSpec; uniform float uLampRough; uniform vec2 uReflTexel;\nfloat vhash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(vhash(i), vhash(i + vec2(1.0, 0.0)), f.x), mix(vhash(i + vec2(0.0, 1.0)), vhash(i + 1.0), f.x), f.y); }')
         // motion blur of the concrete along the direction of travel (an exposure, not a filter on the car)
         .replace('#include <map_fragment>', `
           #ifdef USE_MAP
@@ -325,6 +325,18 @@ export class Stage {
             diffuseColor.rgb *= mix(1.0, 0.86, lane) * mix(0.93, 1.05, blot);
           }
           #endif`)
+        // the lamps' own glare in the sealed concrete: a point light makes a hard, bright streak
+        // (the rim behind the car, seen from a low camera in front of it) that a real, large,
+        // diffused HMI head does not. The lamps see a rougher floor (a wider, dimmer lobe, as an
+        // area light gives) and their specular is held down; the image-based sheen and the
+        // contact reflection below keep their own roughness
+        .replace('#include <lights_fragment_begin>', `float roughFloor0 = material.roughness;
+          material.roughness = max(material.roughness, uLampRough);
+          #include <lights_fragment_begin>`)
+        .replace('#include <lights_fragment_maps>', `material.roughness = roughFloor0;
+          #include <lights_fragment_maps>`)
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          reflectedLight.directSpecular *= uDirSpec;`)
         .replace('#include <opaque_fragment>', `
           if (uReflOn > 0.5) {
             vec4 rc = uReflMat * vec4(vWPos, 1.0);
