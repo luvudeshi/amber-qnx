@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { LAYER_NO_REFLECT } from './stage.js';
-import { targetTexture } from './textures.js';
+import { targetTexture, rimBlurTexture } from './textures.js';
 
 export const CAR = {
   front: 2.417, rear: -1.94, width: 2.22, height: 1.149,
@@ -192,6 +192,22 @@ export class CarRig {
     });
     for (const [m, role] of crushMats) crushable(m, this.U, role);
     this.wheelZ = this.wheels.map((w) => w.pivot.position.z);
+    // a rotational-blur disc on each wheel's outer face, faded in with speed (see pose: blur)
+    this.blurMat = new THREE.MeshBasicMaterial({ map: rimBlurTexture(), transparent: true, opacity: 0, depthWrite: false, toneMapped: true });
+    car.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(car.matrixWorld).invert();
+    for (const w of this.wheels) {
+      const bb = new THREE.Box3().setFromObject(w.spin).applyMatrix4(inv);
+      const side = Math.sign(bb.getCenter(new THREE.Vector3()).x) || 1;
+      const outer = side > 0 ? bb.max.x : bb.min.x;
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.29, 40), this.blurMat);
+      disc.position.set(outer - w.pivot.position.x - side * 0.035, 0, 0);
+      disc.rotation.y = side * Math.PI / 2;
+      disc.visible = false;
+      disc.layers.set(LAYER_NO_REFLECT);
+      w.pivot.add(disc);
+      w.blur = disc;
+    }
     // windows wound down for the side camera, as in a real test; glass and small interior bits stay out of the floor mirror
     for (const n of ['BodyDoorLWindow', 'BodyDoorRWindow']) { const w = car.getObjectByName(n); if (w) w.visible = false; }
     car.traverse((o) => { if (o.isMesh && (o.material.name === 'Glass' || /^Interior(Pedal|Steering|Door)/.test(o.name))) { o.layers.set(LAYER_NO_REFLECT); o.castShadow = false; } });
@@ -263,7 +279,8 @@ export class CarRig {
    *      brake (0..1 glow), crushF, crushR (m) }
    */
   pose(o) {
-    for (const w of this.wheels) w.spin.rotation.x = o.spin;
+    for (const w of this.wheels) { w.spin.rotation.x = o.spin; w.blur.visible = (o.blur || 0) > 0.01; }
+    this.blurMat.opacity = Math.min(1, o.blur || 0) * 0.82;
     this.wheels[0].pivot.rotation.y = this.wheels[1].pivot.rotation.y = THREE.MathUtils.degToRad(o.roadWheel || 0);
     if (this.steerPivot) this.steerPivot.quaternion.setFromAxisAngle(this.steerAxis, THREE.MathUtils.degToRad(o.steerWheel || 0));
     this.pivot.rotation.set(o.pitch || 0, 0, o.roll || 0);

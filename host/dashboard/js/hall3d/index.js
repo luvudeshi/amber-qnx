@@ -384,6 +384,8 @@ export class Hall3D extends Hall {
     car.pose({
       spin: this.spin, steerWheel: crashFrame ? 0 : (m?.steer || 0), roadWheel: crashFrame ? 0 : (m?.steer || 0) / 15,
       pitch: this.pitch, roll: this.roll, heave, brake: crashFrame ? 1 : brake, crushF, crushR: 0,
+      // the rims smear into rotational blur above about 30 km/h (a camera effect, not data)
+      blur: crashFrame || rm ? 0 : clamp((this.v - 30) / 50, 0, 1),
     });
     car.sync();
     // obstacle
@@ -504,12 +506,16 @@ export class Hall3D extends Hall {
       fov = fovFor(10.5, R);
       k = 1.4;
     } else if (ob && ob.kind !== 'pothole' && ob.gap != null && ob.gap < Math.max(26, this.v / 3.6 * 2.6)) {
-      // the approach: behind and above, the obstacle in frame
+      // the approach: a long lens standing beyond the obstacle, off the lane, the obstacle
+      // in the foreground and the car coming down the lane at it
+      if (this.shot !== 'approach') cut = true;
       this.shot = 'approach';
-            pos = cpos.clone().addScaledVector(n, 2.2).addScaledVector(d, -9.5).add(new THREE.Vector3(0, 3.4, 0));
-      tgt = cpos.clone().addScaledVector(d, Math.min(9, ob.gap * 0.4 + 3)).add(new THREE.Vector3(0, 0.2, 0));
-      fov = clamp(fovFor(12, pos.distanceTo(tgt)), 26, 44);
-      k = 1.6;
+      const od = new THREE.Vector3(Math.sin(ob.psi || 0), 0, Math.cos(ob.psi || 0));
+      const on = new THREE.Vector3(od.z, 0, -od.x);
+      pos = ob.pos.clone().addScaledVector(od, 7).addScaledVector(on, 2.6).add(new THREE.Vector3(0, 1.45, 0));
+      tgt = cpos.clone().lerp(ob.pos, 0.3).add(new THREE.Vector3(0, 0.5, 0));
+      fov = clamp(fovFor(ob.gap * 0.3 + 7, pos.distanceTo(tgt)), 12, 40);
+      k = 3;
     } else {
       // tracking shots: front three-quarter, profile, high rear three-quarter
       this.shot = 'track';
@@ -541,6 +547,12 @@ export class Hall3D extends Hall {
     }
     this.camCut = false;
     cam.position.copy(this.camState.pos);
+    // a hand-held tremor that grows with speed on the moving shots (none when reduced motion)
+    if (!rm && (this.shot === 'track' || this.shot === 'approach')) {
+      const a = 0.006 * clamp(this.v / 100, 0, 1.3), t = performance.now() / 1000;
+      cam.position.x += a * (Math.sin(t * 11.3) + 0.6 * Math.sin(t * 23.1 + 1.7));
+      cam.position.y += a * (Math.sin(t * 13.7 + 0.4) + 0.5 * Math.sin(t * 29.3));
+    }
     cam.up.copy(UP);
     cam.lookAt(this.camState.tgt);
     cam.fov = this.camState.fov;

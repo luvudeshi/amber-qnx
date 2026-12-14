@@ -150,6 +150,28 @@ export function honeycombTextures() {
   return { map: tex(c, { repeat: [1, 1] }), bump: tex(b, { srgb: false, repeat: [1, 1] }), side: tex(sd, { repeat: [1, 1] }) };
 }
 
+/** Rotational blur over a spinning rim: the spokes smear into soft concentric bands. Alpha only where the rim is. */
+export function rimBlurTexture() {
+  const S = 256, c0 = S / 2;
+  const [c, g] = canvas(S, S);
+  const r = noiseRng(41);
+  for (let i = 0; i < 70; i++) {
+    const rad = (0.2 + 0.78 * (i / 70)) * c0;
+    const a = 0.55 + r() * 0.3;
+    const v = 18 + Math.round(r() * 30);
+    g.strokeStyle = `rgba(${v},${v + 1},${v + 3},${a})`;
+    g.lineWidth = c0 / 70 + 0.6;
+    g.beginPath(); g.arc(c0, c0, rad, 0, Math.PI * 2); g.stroke();
+  }
+  // a faint bright band where the rim lip catches the light, and soft inner and outer edges
+  g.strokeStyle = 'rgba(190,194,198,.22)'; g.lineWidth = 3; g.beginPath(); g.arc(c0, c0, 0.9 * c0, 0, Math.PI * 2); g.stroke();
+  g.globalCompositeOperation = 'destination-in';
+  const gr = g.createRadialGradient(c0, c0, 0.1 * c0, c0, c0, c0);
+  gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(0.24, 'rgba(0,0,0,1)'); gr.addColorStop(0.9, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return tex(c);
+}
+
 /** Brushed steel for the barrier's ballast plates and frame (colour), anisotropic streaks. */
 export function brushedTexture() {
   const S = 256;
