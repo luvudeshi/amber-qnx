@@ -89,7 +89,7 @@ After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat b
 ### Prerequisites
 
 - **QNX SDP 8.0** in `~/qnx800`, with the Linux x86_64 host tools, and a myQNX account with a licence (the free non-commercial QNX Everywhere licence works). The QNX Software Center has no macOS build for SDP 8.0; `docker/qnx-setup.sh` runs the Linux Software Center inside the build container and installs SDP 8.0 into `~/qnx800` (it asks for your myQNX password once and never stores it). On a Linux x86_64 host you can install it with the Software Center directly.
-- **Docker** that can run `linux/amd64` containers: Docker Desktop, or Colima with Rosetta on Apple Silicon (`colima start --vm-type vz --vz-rosetta`). The container mounts your home folder at the same path, writable.
+- **Docker** that can run `linux/amd64` containers: Docker Desktop, or Colima with Rosetta on Apple Silicon (`colima start --vm-type vz --vz-rosetta`). The container mounts your home folder at the same path, writable, so **clone this repository somewhere inside your home folder**: `docker/build.sh` and `image/build-image.sh` run `make` and `mkqnximage` in the container at the same path, and a checkout outside your home (for example under `/tmp`) is not visible there.
 - **QEMU** (`qemu-system-x86_64`, for example `brew install qemu`).
 - **Node.js 18 or later** for the dashboard and the AI reader. **Python 3** for the plug-pull scoring.
 - **An ssh key for the VM**: `ssh-keygen -t ed25519 -N '' -f ~/.ssh/amber_qnx_ed25519`. `image/build-image.sh` bakes the public key into the image; `host/qemu/target.sh` logs in with it.
@@ -98,7 +98,7 @@ After that, `host/qemu/run.sh build/vm` boots the VM (stop it with `kill $(cat b
 ### 1. Build container and SDP
 
 ```bash
-docker/container.sh              # builds the amber-qnx-build image and starts the container
+docker/container.sh              # builds the amber-qnx-build image and (re)creates the container
 docker/qnx-setup.sh              # one time: install SDP 8.0 into ~/qnx800 (skip if you already have it)
 docker/container.sh shell        # optional: a shell in the container with the QNX environment sourced
 ```

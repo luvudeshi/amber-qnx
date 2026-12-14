@@ -64,6 +64,10 @@ $(OUT)/obj/tools/%.o: tools/%.c $(wildcard src/common/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# The same targets by absolute path (scripts such as host/plug-pull/test_score.py
+# ask for $(CURDIR)/build/host/edr-verify).
+$(CURDIR)/$(OUT)/%: $(OUT)/% ;
+
 # ---- tests (host only) ----
 TESTS := test_ringbuf test_crash_detect test_record test_store test_pipeline
 
