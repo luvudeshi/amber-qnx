@@ -1008,9 +1008,14 @@ export function runVerify(cmd, cwd) {
 export async function reconstruct(verify, { seq, model = DEFAULT_MODEL, url = DEFAULT_OLLAMA, allowUnpinned = false } = {}) {
   const recs = Array.isArray(verify.records) ? verify.records : [];
   if (!recs.length) throw new Error(`no records in ${verify.dir ?? 'verify output'}`);
-  const rec = seq !== undefined ? recs.find((r) => r.seq === seq) : recs.reduce((a, b) => (b.seq > a.seq ? b : a));
-  if (!rec) throw new Error(`record seq ${seq} not found (have ${recs.map((r) => r.seq).join(', ')})`);
-  const base = { seq: rec.seq, file: rec.file, status: rec.status, ok: rec.ok === true, dir: verify.dir };
+  // Two-phase commit: one event may have a phase-1 'pre' file (written at the
+  // trigger) and a phase-2 'full' file (after the 250 ms pulse). Reconstruct
+  // from the full record when it exists; fall back to pre-only.
+  const want = seq !== undefined ? seq : Math.max(...recs.map((r) => r.seq));
+  const same = recs.filter((r) => r.seq === want);
+  const rec = same.find((r) => r.phase === 'full') || same[0];
+  if (!rec) throw new Error(`record seq ${seq} not found (have ${[...new Set(recs.map((r) => r.seq))].join(', ')})`);
+  const base = { seq: rec.seq, phase: rec.phase || 'full', file: rec.file, status: rec.status, ok: rec.ok === true, dir: verify.dir };
   if (rec.ok !== true) {
     return { refused: true, record: base,
       message: `Record ${rec.seq} (${rec.file}) FAILED integrity verification: ${rec.status}. ` +
