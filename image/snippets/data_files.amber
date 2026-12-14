@@ -18,6 +18,9 @@
 #if defined(__AMBER_HAVE_DECOY__)
 [type=link] bin/decoy-infotainment=/system/bin/decoy-infotainment
 #endif
+#if defined(__AMBER_HAVE_EDR_CTL__)
+[type=link] bin/edr-ctl=/system/bin/edr-ctl
+#endif
 
 #if defined(OPT_SECPOL_develop) || defined(OPT_SECPOL_open)
 # secpolgenerate configuration. This entry wins over the one written by

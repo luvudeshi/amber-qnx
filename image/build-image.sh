@@ -5,8 +5,8 @@
 #
 # What it does (idempotent; safe to re-run):
 #   1. builds Amber for the target in the docker/ container (docker/build.sh).
-#      vehicle-sim, edr-recorder and edr-verify are required; edr-mgr and
-#      decoy-infotainment are optional and skipped with a warning if they do
+#      vehicle-sim, edr-recorder and edr-verify are required; edr-mgr,
+#      decoy-infotainment and edr-ctl are optional and skipped with a warning if they do
 #      not build yet.
 #   2. stages image/ into <vm-dir>/local/: snippets/* and policy/amber.pol,
 #      plus a generated snippet that says which binaries exist and where.
@@ -65,7 +65,7 @@ in_container() {
 }
 
 # ---------------------------------------------------------------- 1. build
-HAVE_MGR=0 HAVE_DECOY=0
+HAVE_MGR=0 HAVE_DECOY=0 HAVE_CTL=0
 if [ "${SKIP_COMPILE:-0}" != 1 ]; then
     say "Building Amber for $ARCH"
     "$ROOT/docker/build.sh" "ARCH=$ARCH" "$OUT/vehicle-sim" "$OUT/edr-recorder" "$OUT/edr-verify"
@@ -73,7 +73,7 @@ fi
 for p in vehicle-sim edr-recorder edr-verify; do
     [ -x "$ROOT/$OUT/$p" ] || die "missing $OUT/$p"
 done
-for p in edr-mgr decoy-infotainment; do
+for p in edr-mgr decoy-infotainment edr-ctl; do
     ok=0
     if [ "${SKIP_COMPILE:-0}" = 1 ]; then
         [ -x "$ROOT/$OUT/$p" ] && ok=1
@@ -81,7 +81,7 @@ for p in edr-mgr decoy-infotainment; do
         ok=1
     fi
     if [ $ok = 1 ]; then
-        [ $p = edr-mgr ] && HAVE_MGR=1 || HAVE_DECOY=1
+        case $p in edr-mgr) HAVE_MGR=1;; decoy-infotainment) HAVE_DECOY=1;; edr-ctl) HAVE_CTL=1;; esac
     else
         warn "$p is not built yet: leaving it out of the image"
     fi
@@ -107,6 +107,7 @@ cp "$POLICY" "$VM/local/policy/amber.pol"
     echo "#define __AMBER_HOST_BIN__ $ROOT/$OUT"
     [ $HAVE_MGR = 1 ] && echo "#define __AMBER_HAVE_EDR_MGR__"
     [ $HAVE_DECOY = 1 ] && echo "#define __AMBER_HAVE_DECOY__"
+    [ $HAVE_CTL = 1 ] && echo "#define __AMBER_HAVE_EDR_CTL__"
     true
 } > "$VM/local/snippets/definitions.zz_amber_build"
 # Snippets removed or renamed in image/snippets would otherwise linger here.
@@ -164,6 +165,6 @@ fi
 [ $fail = 0 ] || die "image checks failed"
 
 echo
-say "Image ready: $VM (SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY)"
+say "Image ready: $VM (SECPOL=$SECPOL SLM=$SLM edr-mgr=$HAVE_MGR decoy=$HAVE_DECOY edr-ctl=$HAVE_CTL)"
 echo "    boot:  host/qemu/run.sh $VM      (kill any other running QEMU first)"
 echo "    shell: host/qemu/target.sh ssh"

@@ -10,6 +10,9 @@
 #if defined(__AMBER_HAVE_DECOY__)
 [uid=0 gid=0 perms=0755 -optional] bin/decoy-infotainment=__AMBER_HOST_BIN__/decoy-infotainment
 #endif
+#if defined(__AMBER_HAVE_EDR_CTL__)
+[uid=0 gid=0 perms=0755 -optional] bin/edr-ctl=__AMBER_HOST_BIN__/edr-ctl
+#endif
 
 # Boot-time evidence check. Runs as user edr before the recorder starts.
 # Always exits 0 so the recorder still starts; the verdict goes to the console.

@@ -31,7 +31,7 @@ Settings (environment variables):
 | `SKIP_COMPILE` | `1` skips the Amber build | not set |
 | `MKQNXIMAGE_ARGS` | extra `mkqnximage` options | none |
 
-If `edr-mgr` or `decoy-infotainment` does not build, the script warns and builds the image without it.
+If `edr-mgr`, `decoy-infotainment` or `edr-ctl` does not build, the script warns and builds the image without it.
 
 ## Files
 
@@ -105,4 +105,4 @@ To build a secure image:
 - `slog2info -b edr_mgr` and `slog2info -b decoy`: denials are logged with the client pid and type.
 - `cat /dev/secpolgenerate/errors`: shows what `infot_t` was refused. If it was refused a channel it needs (for example a platform channel typed `<t>__run`), add an `allow infot_t <t>:channel connect;` rule.
 - `ls -l /dev/shmem/amber_vbus`: should be `rw-rw----` `vsim:vbus`. `ls -ld /data/edr`: should be `drwxr-x---` `edr:edr`.
-- As root over ssh: `cat /dev/edr/list` works. `host/server.mjs` still reads records through `/data/bin/edr-verify`.
+- As root over ssh: `cat /dev/edr/list` and `edr-ctl list` work. `on -T edrmaint_t edr-ctl erase 1` is the only type allowed to erase, and a locked record is still refused. `host/server.mjs` still reads records through `/data/bin/edr-verify`.
