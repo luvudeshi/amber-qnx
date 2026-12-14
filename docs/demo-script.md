@@ -1,8 +1,8 @@
 # Amber demo video: shot-by-shot script
 
-Target length: 2:50 or less. Recorded in one session at 1440 x 900. The voice-over can be recorded live or added afterwards.
+Target length: 2:45, never over 2:50. Recorded at 1440 x 900. The voice-over can be recorded live or added afterwards. Every shot has a caption of at most 7 words, so the video also works with the sound off.
 
-Story: a crash recorder must survive the crash that may cut its power. Amber runs on QNX 8.0. It records a crash and seals it within the 100 ms deadline, survives power cuts, refuses tampering, and explains the record in plain English with citations.
+Story: a crash recorder must survive the crash that may cut its power. Amber runs on QNX 8.0. It seals the crash record within the 100 ms deadline, survives power cuts, refuses tampering, and explains the record in plain English with citations.
 
 ## Licence rule for everything on screen and in the voice-over
 
@@ -10,6 +10,7 @@ The QNX licence (section 4.6(i)) does not allow publishing QNX or filesystem tim
 
 - Never say or show a measured time: no commit times, no "it took X ms", no boot time, no "faster than Linux".
 - Do not show `/data/edr/commit.log` or any file or log line that contains `commit_us`.
+- Do not show the output of `host/qemu/plug-pull.sh`: it prints the kill delay. Send it to `/dev/null` (shot 6).
 - Cut the boot wait in the edit. Do not show a clock or timer while QEMU boots.
 - These are fine: counts, pass/fail, "sealed within the 100 ms deadline", crash physics (km/h, delta-V, g), and the slow-motion crash clock (crash time, not computer time).
 - Don't pause on or screenshot the slow-motion frame before the record lands ("Waiting for the sealed record"). Until then the clock is hidden, so no number stands next to the wait.
@@ -22,33 +23,42 @@ Run `host/demo.sh` and fix anything it marks `fix`. It checks the VM, the dashbo
 - [ ] **Dashboard open.** `host/demo.sh` prints the URL (normally http://127.0.0.1:8563/). The light at the top right is green and says it is connected to the vehicle.
 - [ ] **Ollama running, model warm.** The Ollama app is open and `qwen2.5:3b` is installed. Run one reconstruction before you record, so the take does not start with the model loading.
 - [ ] **Records state.** Records can't be erased, so the shelf keeps every rehearsal crash. One rehearsal crash on the shelf is fine. Don't say a record number in the voice-over: say "the new record". A clean shelf needs a freshly formatted evidence disk (`host/qemu/provision-edr-disk.sh build/vm --force`, which deletes every record). Agree that with whoever owns the VM first.
-- [ ] **Power-cut results ready.** Have the plug-pull campaign results from the raw `sync=mandatory` disk, shown in the dashboard's power-cut panel or in a terminal (shot 5). If no campaign has run on the raw disk, cut shot 5. Don't show a result from the ordinary image disk as if it came from the raw disk.
+- [ ] **Power-cut results ready.** Have the plug-pull campaign results from the raw `sync=mandatory` disk, shown in the dashboard's power-cut panel or in a terminal (shot 7). If no campaign has run on the raw disk, cut shot 5. Don't show a result from the ordinary image disk as if it came from the raw disk.
 - [ ] **Browser.** Chrome or Safari, window exactly 1440 x 900, zoom 100 %. Hide the bookmarks bar, close other tabs and hide extensions. To size Chrome: `osascript -e 'tell application "Google Chrome" to set bounds of front window to {0, 25, 1440, 925}'`.
-- [ ] **Terminal.** One window, the same size, dark theme, font 18 pt or larger, prompt shortened (`PS1='$ '`), cleared. Prepare the commands of shots 2, 5 and 6 in your shell history.
+- [ ] **Terminal.** One window, the same size, dark theme, font 18 pt or larger, prompt shortened (`PS1='$ '`), cleared. Prepare the commands of shots 3, 6 and 7 in your shell history.
 - [ ] **Recorder.** QuickTime: File > New Screen Recording > Options: no microphone if you add the voice-over later, record the selected window or a 1440 x 900 region. OBS: canvas and output 1440 x 900, 30 fps, MP4 or MKV, CRF/quality "high", desktop audio off.
 - [ ] **Quiet machine.** Do Not Disturb on, no notifications, no Dock bouncing, mouse pointer parked when you are not clicking.
 - [ ] **Cue sheet.** In a second terminal, run `host/demo.sh scenes highway frontal`. Each time you press Enter it sends the next scenario, so you don't have to scroll to the buttons.
+- [ ] **Cold-open clip.** `docs/img/hero-crash.mp4` (the crash-to-seal clip) is in the repo. If it is not there yet, film the dashboard's crash-to-seal sequence from shot 5 a second time and use the last 8 seconds of it.
+- [ ] **Numbers for the end card.** Copy them from the numbers strip at the top of [README.md](../README.md) on the day you record, so the card matches the published evidence. Don't type them from memory.
+- [ ] **Live power cut.** Shot 6 is its own take, recorded right after a fresh boot and before any other crash in that boot: the harness cuts the power at the first `CRASH_START` it finds in this boot's console log.
 
 ## The script
 
-Times are cumulative. Narration is about 2.5 words per second, so each line fits its slot with room to breathe.
+Times are cumulative. Narration is about 2.5 words per second, so each line fits its slot with room to breathe. Burn the caption into the bottom of the frame for the whole shot (white on a dark bar, sentence case).
 
-| # | Time | On screen | Action | Narration |
-|---|---|---|---|---|
-| 1 | 0:00 to 0:14 | Dashboard at the top: the test hall, car parked, empty road. | None. Slow zoom in the edit if you like. | "When a car crashes, its event data recorder must save what happened. But the crash can cut the power at any moment. Amber is a recorder built to survive that." |
-| 2 | 0:14 to 0:34 | Terminal. First the end of the console log, then the process list. | `grep -E 'amber-edr-disk: mounted\|amber-verify: PASS\|edr-recorder: armed\|edr-mgr: serving\|decoy: infotainment up' build/vm/output/console.log \| tail -n 6` (shows the disk mount, `amber-verify: PASS`, `edr-recorder: armed`, `edr-mgr: serving /dev/edr` and the decoy starting; a plain `tail` shows only the decoy's repeating lines). Then `host/qemu/target.sh ssh 'pidin -f ab_pUVn' \| grep -E 'vehicle-sim\|edr-\|decoy'`. Cut the boot wait. | "This is QNX 8.0, running in QEMU. At boot it checks every stored record. Then the system launcher starts each part in order. The recorder runs at real-time priority 63, pinned to one core, under its own security type." |
-| 3 | 0:34 to 0:48 | Dashboard, test hall at 100 km/h, live traces below. | Cue sheet: Enter sends `highway`. | "The simulated car sends its sensors to the recorder a hundred times a second. Amber keeps the last twenty seconds in memory and writes nothing until a real crash." |
-| 4 | 0:48 to 1:18 | Test hall: barrier ahead, impact, slow motion with the delta-V curve, the amber flash, the record dropping onto the shelf, the note "Record sealed within the 100 ms deadline". | Cue sheet: Enter sends `frontal`. Impact comes about 7.5 seconds later. Let the whole sequence play. Don't click. | "Now the car brakes hard from 90 kilometres an hour and hits a barrier at about 60. The change in speed passes the trigger, and the recorder seals the pre-crash record at once. It's sealed within the 100 millisecond deadline. The crash is over the airbag threshold, so the record is locked. When the crash pulse ends, a second, complete record follows on the same hash chain." |
-| 5 | 1:18 to 1:40 | Power-cut panel on the dashboard, or a terminal with the campaign total. | Scroll to the power-cut panel. Terminal fallback: `python3 host/plug-pull/campaign.py <campaign>/verdicts.txt` (prints `runs=N corrupt=0 ...`). | "Would a power cut break it? Our harness starts a crash, then kills the virtual machine at a random moment in the crash, often before the full record is saved. The records live on their own raw disk with the QNX Power-Safe filesystem, and the virtual disk passes every write straight to the host. *N* power cuts, zero corrupt files. Each record is whole, or cleanly absent." |
-| 6 | 1:40 to 2:02 | Tamper attempts wall, every row stamped "Denied". Optional: a terminal line with a live denial. | Scroll to "Tamper attempts". Optional: `host/qemu/target.sh ssh 'on -T infot_t -u 1000:1000 cat /dev/edr/list'` (expected: "Operation not permitted", the secpol `edr:read` refusal). | "On the same QNX system, an untrusted infotainment app keeps trying to delete, rewrite or steal the records and the signing key. Every attempt fails: file permissions refuse the direct ones, and the QNX security policy refuses the rest." |
-| 7 | 2:02 to 2:34 | Click the full record on the shelf. The investigation sheet opens: verified, the 5 seconds before impact, delta-V. Then the reconstruction appears, with citation tags and one sentence struck out by the checker. | Click the record with the yellow and black badge, then "Reconstruct with AI". Cut the wait while the model writes. Hover one citation tag. | "Investigators open the record. The signature and the hash chain are checked first. Then a small AI model, running on this computer, writes what happened. Every sentence must cite the record. A checker removes any sentence the data doesn't support, like this one." |
-| 8 | 2:34 to 2:50 | Back to the top of the dashboard, the sealed record on the shelf. Title card: "Amber: crash event data recorder on QNX 8.0". | None. | "Amber: it seals the record within the deadline, survives the power cut, keeps out tampering, and tells you what happened with sources. Built on QNX 8.0." |
+| # | Time | On screen | Action | Caption (max 7 words) | Narration |
+|---|---|---|---|---|---|
+| 1 | 0:00 to 0:08 | Cold open: the crash-to-seal clip (`docs/img/hero-crash.mp4`). The car hits the barrier, the record turns to amber and drops onto the shelf. | None. Start on the first frame, no title before it. | The record must survive the crash | "A crash can cut a car's power at any moment. The crash record has to survive that." |
+| 2 | 0:08 to 0:18 | Dashboard at the top: the test hall, car parked. Title overlay "Amber". | None. | Amber: a crash recorder on QNX 8.0 | "This is Amber, an event data recorder built on QNX 8.0. It seals the crash, survives the power cut and keeps out tampering." |
+| 3 | 0:18 to 0:24 | Split screen, 6 seconds. Left: two `pidin` lines, with `63f` and `edr_t` highlighted on the recorder and `10r` and `infot_t` on the decoy. Right: the dashboard. | Off camera: `host/qemu/target.sh ssh 'pidin -f ab_pUVn' \| grep -E 'edr-recorder\|decoy'`. Film or screenshot the two lines; highlight in the edit. | Recorder 63f; hostile app, same core | "Priority 63, its own security type. A hostile app shares its core." |
+| 4 | 0:24 to 0:36 | Dashboard, test hall at 100 km/h, live traces below. | Cue sheet: Enter sends `highway`. | 100 samples a second, nothing written yet | "The simulated car sends a hundred samples a second. Amber keeps the last twenty seconds in locked memory, and writes nothing until a real crash." |
+| 5 | 0:36 to 1:04 | Test hall: barrier ahead, impact, slow motion with the delta-V curve, the amber flash, the record dropping onto the shelf, the note "Record sealed within the 100 ms deadline". | Cue sheet: Enter sends `frontal`. Impact comes about 7.5 seconds later; trim the approach in the edit. Let the seal play. Don't click. | Sealed within the 100 ms deadline | "Now the car brakes hard and hits a barrier. The change in speed crosses the Part 563 trigger, and the recorder seals the pre-crash record at once, within the 100 millisecond deadline. The crash is over the airbag threshold, so the record is locked. When the crash pulse ends, a complete record follows on the same hash chain." |
+| 6 | 1:04 to 1:24 | Live power cut, its own take (see the checklist). Terminal and dashboard side by side: the crash starts, the dashboard loses the vehicle mid-crash. Cut the reboot. Then the console's `amber-verify: PASS` line and the new record on the shelf. | Terminal: `host/qemu/plug-pull.sh --serial build/vm/output/console.log --pid "$(cat build/vm/output/qemu.pid)" >/dev/null 2>&1 &`, then Enter on the cue sheet for `frontal`. After the cut: `host/qemu/run.sh build/vm`, wait off camera, then `grep 'amber-verify:' build/vm/output/console.log`. | Power cut mid-crash. Record still whole. | "Now we pull the plug in the middle of the crash. The virtual machine dies at a random moment. After the reboot, the boot check verifies every record, and the crash record is whole." |
+| 7 | 1:24 to 1:36 | Power-cut panel on the dashboard, or a terminal with the campaign total. | Scroll to the power-cut panel. Terminal fallback: `python3 host/plug-pull/campaign.py <campaign>/verdicts.txt` (prints `runs=N corrupt=0 ...`). | *N* power cuts, 0 corrupt records | "We did that *N* times on the raw evidence disk. Zero corrupt records, and every logged phase-one seal within the deadline." |
+| 8 | 1:36 to 1:56 | Tamper attempts wall, every row stamped "Denied". Optional: a terminal line with a live denial. | Scroll to "Tamper attempts". Optional: `host/qemu/target.sh ssh 'on -T infot_t -u 1000:1000 cat /dev/edr/list'` (expected: "Operation not permitted", the secpol `edr:read` refusal). | Every tamper attempt denied by QNX | "On the same QNX system, a compromised infotainment app keeps trying to delete, rewrite or steal the records, and to kill the recorder. Every attempt fails: file permissions stop the direct ones, and the QNX security policy stops the rest." |
+| 9 | 1:56 to 2:28 | Click the full record on the shelf. The investigation sheet opens: verified, the 5 seconds before impact, delta-V. Then the reconstruction appears, with citation tags and one sentence struck out by the checker. | Click the record with the yellow and black badge, then "Reconstruct with AI". Cut the wait while the model writes. Hover one citation tag. | Verified first, then explained with citations | "Investigators open the record. The signature and the hash chain are checked first. Then a small AI model, running on this computer, writes what happened. Every sentence must cite the record. A checker removes any sentence the data doesn't support, like this one." |
+| 10 | 2:28 to 2:45 | End card on the dark amber background: "Amber: crash event data recorder on QNX 8.0", the numbers strip from the README, and the repository URL `github.com/luvudeshi/amber-qnx`. | None. Hold the card for the whole slot. | github.com/luvudeshi/amber-qnx | "Amber: sealed within the deadline, whole after a power cut, closed to tampering, and explained with sources. Built on QNX 8.0." |
 
-Shot 5's "*N*" is the number of runs in the campaign you show. Say the real count, and say "zero corrupt" only if the panel or terminal shows `corrupt=0`.
+Shot 6: say "whole" only if the new record is on the shelf (phase 1 only or full). If the event is cleanly absent (the cut came before the seal), say "cleanly absent, never corrupt" instead, or retake. If the boot check says `FAIL`, stop and keep the evidence: that is a finding, not a retake.
+
+Shot 7: *N* is the number of runs in the campaign you show, and the counts must match the README strip. Say "zero corrupt" only if the panel or terminal shows `corrupt=0`.
+
+Shot 10: make the repository public before the video is published, or the URL leads nowhere.
 
 ### Optional extra if a take runs short
 
-Between shots 3 and 4 (about 8 seconds): send `hard-brake` from the cue sheet. "An emergency stop is not a crash. Nothing is recorded." The shelf stays the same. If the video would run over 2:50, leave it out.
+Between shots 4 and 5 (about 8 seconds): send `hard-brake` from the cue sheet. Caption "Hard braking is not a crash". "An emergency stop is not a crash. Nothing is recorded." The shelf stays the same. Use it only if the video stays at 2:50 or less.
 
 ## Fallbacks
 
@@ -60,13 +70,14 @@ Between shots 3 and 4 (about 8 seconds): send `hard-brake` from the cue sheet. "
 | The note says "after the 100 ms deadline" | Re-take the shot and keep the take honest. Don't edit the verdict. Check that nothing else heavy runs on the host during the take. |
 | The reconstruction says it used the fixed summary | Ollama was not reachable or the model was not loaded. Open the Ollama app, run `ollama run qwen2.5:3b "hi"` once, then press "Reconstruct again". The fixed summary is still correct and still cites the record, so you may use it. Just don't call it AI in the voice-over. |
 | The reconstruction takes too long | Cut the wait in the edit. Don't show or mention how long it took. |
-| The tamper wall is empty or shows an error | The decoy runs as SLM component `amber-decoy`. Check `host/qemu/target.sh ssh 'slog2info -b decoy \| tail'`. Use the optional terminal denial in shot 6 instead. |
-| No power-cut campaign on the raw disk yet | Drop shot 5 and give its time to shots 4 and 7. Don't present a dry run or a run on the image's own disk as the scorecard. |
+| The tamper wall is empty or shows an error | The decoy runs as SLM component `amber-decoy`. Check `host/qemu/target.sh ssh 'slog2info -b decoy \| tail'`. Use the optional terminal denial in shot 8 instead. |
+| No power-cut campaign on the raw disk yet | Drop shot 7 and give its time to shots 5 and 9. Don't present a dry run or a run on the image's own disk as the scorecard. |
+| The live power cut fires at once | The console log already had a `CRASH_START` from this boot. Reboot (`host/qemu/run.sh build/vm`) and start shot 6 again before any other crash. |
 | The VM is down | `host/qemu/run.sh build/vm`, wait for `edr-recorder: armed` in `build/vm/output/console.log`, then re-run `host/demo.sh`. |
-| Rehearsing without QNX | `host/demo.sh --host` runs the host-only stack on port 8564. It is good for timing the takes. It has no QNX processes and no tamper log, so it can't film shots 2, 5 or 6. `host/demo.sh --host stop` stops it. |
+| Rehearsing without QNX | `host/demo.sh --host` runs the host-only stack on port 8564. It is good for timing the takes. It has no QNX processes and no tamper log, so it can't film shots 3, 6, 7 or 8. `host/demo.sh --host stop` stops it. |
 
 ## After recording
 
 - Watch the whole video once only for numbers: any measured time on screen or in the voice-over must come out.
-- Export at 1440 x 900 or 1080p, H.264, under 3:00.
+- Export at 1440 x 900 or 1080p, H.264, 2:50 or less.
 - Stop what the demo script started: `host/demo.sh stop` (it stops only processes that `demo.sh` started itself; a dashboard it reused keeps running).
