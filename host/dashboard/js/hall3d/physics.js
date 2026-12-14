@@ -175,3 +175,56 @@ export function yawRate(ayG, vKmh) {
   const v = kms(vKmh);
   return v > 1.4 ? (ayG * G) / v : 0;
 }
+
+/* ---------------- vehicle dynamics (live; a linear single-track model) ----------------
+ * None of these geometry numbers are in the record or the simulator: they are a typical
+ * mid-size saloon, ASSUMED, and every value derived from them is shown as a model value. */
+export const WHEELBASE_M = 2.7;      // ASSUMED
+export const LF_M = 1.2;             // ASSUMED, front axle to centre of mass
+export const LR_M = WHEELBASE_M - LF_M;
+export const STEER_RATIO = 15;       // ASSUMED, steering wheel : road wheel
+export const C_REAR_NPR = 120000;    // ASSUMED, rear axle cornering stiffness, N/rad
+export const ROLL_DEG_PER_G = 4;     // ASSUMED roll gradient
+export const PITCH_DEG_PER_G = 2;    // ASSUMED pitch (dive/squat) gradient
+const R2D = 180 / Math.PI;
+
+/** Road-wheel angle, degrees, from the steering-wheel angle: δ = δ_sw / 15 (assumed ratio). */
+export const roadWheelDeg = (steerDeg) => (Number(steerDeg) || 0) / STEER_RATIO;
+
+/** Yaw rate, degrees per second, from lateral g and speed (steady state): ψ′ = ay·g / v. */
+export const yawRateDps = (ayG, vKmh) => yawRate(ayG, vKmh) * R2D;
+
+/** Kinematic yaw rate, degrees per second, from the steering (no tyre slip): ψ′ = v·tan δ / L. */
+export function yawRateSteerDps(steerDeg, vKmh) {
+  const v = kms(vKmh);
+  return v > 1.4 ? (v * Math.tan(roadWheelDeg(steerDeg) / R2D)) / WHEELBASE_M * R2D : 0;
+}
+
+/**
+ * Body slip angle β, degrees: the angle between where the car points and where it goes.
+ * Linear single-track model in steady state, from the measured lateral acceleration:
+ *   β = ay·(l_r / v² − m·l_f / (C_r·L))
+ * Below walking pace it is the kinematic value, β = atan(l_r·tan δ / L).
+ */
+export function slipAngle(ayG, vKmh, steerDeg = 0, mass = MASS_KG) {
+  const v = kms(vKmh);
+  if (v < 1.4) return Math.atan((LR_M * Math.tan(roadWheelDeg(steerDeg) / R2D)) / WHEELBASE_M) * R2D;
+  const ay = (Number(ayG) || 0) * G;
+  return ay * (LR_M / (v * v) - (mass * LF_M) / (C_REAR_NPR * WHEELBASE_M)) * R2D;
+}
+
+/**
+ * Body attitude, degrees, from the measured accelerations and assumed gradients:
+ * roll = 4°/g × ay (leans away from the turn), pitch = 2°/g × −ax (nose dips when braking;
+ * positive pitch = nose down). Illustration, not measured.
+ */
+export function bodyAttitude(axG, ayG) {
+  const ax = Math.max(-1.5, Math.min(1.5, Number(axG) || 0)), ay = Math.max(-1.5, Math.min(1.5, Number(ayG) || 0));
+  return { rollDeg: ROLL_DEG_PER_G * ay, pitchDeg: -PITCH_DEG_PER_G * ax };
+}
+
+/** Combined acceleration, g, and the share of an assumed 1 g friction circle in use. */
+export function gripUse(axG, ayG, muG = 1) {
+  const g = Math.hypot(Number(axG) || 0, Number(ayG) || 0);
+  return { g, frac: g / muG };
+}

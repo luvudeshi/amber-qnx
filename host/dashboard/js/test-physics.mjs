@@ -60,3 +60,24 @@ near(yawRate(0.5, 36), 0.5 * G / 10, 1e-9, 'ψ′ = ay·g/v');
 assert.equal(MASS_KG, 1500);
 
 console.log('ok  physics');
+
+// vehicle dynamics (single-track model, assumed geometry)
+import * as D from './hall3d/physics.js';
+near(D.roadWheelDeg(150), 10, 1e-9, 'δ = δ_sw / 15');
+near(D.yawRateDps(0.5, 36), 0.5 * G / 10 * 180 / Math.PI, 1e-9, 'ψ′ in °/s');
+assert.equal(D.yawRateDps(0.5, 2), 0);                     // no yaw rate from ay at walking pace
+near(D.yawRateSteerDps(150, 36), 10 * Math.tan(10 * Math.PI / 180) / 2.7 * 180 / Math.PI, 1e-9, 'v·tanδ/L');
+// steady state at 100 km/h and 0.5 g: the rear tyres slip, the car points into the turn (β < 0, ~ −1°)
+const b = D.slipAngle(0.5, 100);
+assert.ok(b < 0 && b > -2, `β at 100 km/h, 0.5 g: ${b}`);
+// slow, tight: β is positive (the tail tracks inside), and sign follows the turn
+assert.ok(D.slipAngle(0.3, 20) > 0);
+near(D.slipAngle(-0.5, 100), -b, 1e-12, 'β is odd in ay');
+near(D.slipAngle(0, 0, 150), Math.atan(1.5 * Math.tan(10 * Math.PI / 180) / 2.7) * 180 / Math.PI, 1e-9, 'kinematic β at rest');
+// the speed where β crosses zero: v² = l_r·C_r·L / (m·l_f)
+const v0 = Math.sqrt(D.LR_M * D.C_REAR_NPR * D.WHEELBASE_M / (MASS_KG * D.LF_M)) * 3.6;
+assert.ok(Math.abs(D.slipAngle(0.4, v0)) < 1e-9);
+const att = D.bodyAttitude(-0.8, 0.5);
+near(att.pitchDeg, 1.6, 1e-9, 'nose dips under braking'); near(att.rollDeg, 2, 1e-9, '4°/g roll');
+near(D.gripUse(0.6, 0.8).g, 1, 1e-9, 'hypot');
+console.log('ok  dynamics');
