@@ -23,3 +23,19 @@ Amber runs on QNX 8.0. Every Amber program on the target is a QNX process built 
 **What runs on the host, not the target:** the dashboard (`host/server.mjs`), the AI reader (`host/edr-reader/`) and the power-cut harness (`host/qemu/plug-pull.sh`). They talk to the QNX target over ssh and its telemetry port, and every record they show is verified on QNX by `edr-verify` first.
 
 **Not used:** Momentics, the VS Code extension, the Sensor Framework, the DDK and QNX Ports.
+
+---
+
+## Short version
+
+Amber runs on QNX 8.0 in a QEMU x86_64 VM; the terminal shots in the demo video are real output from that target. Repo: https://github.com/luvudeshi/amber-qnx (evidence table: `docs/qnx-evidence.md`).
+
+- **QNX SDP 8.0 (QNX Everywhere licence) + qcc:** compiles the six target programs (`docker/build.sh`, `Makefile`). Video 0:19: `uname -a` shows QNX 8.0.
+- **mkqnximage / mkifs:** builds the boot image from our snippets (`image/build-image.sh`, `image/snippets/`).
+- **Neutrino message passing:** a QNX timer pulse wakes the recorder every tick (`src/common/platform.c`: `plat_ticker_wait()`, `MsgReceivePulse()`). Video 0:39.
+- **Resource manager:** records are served only by our read-only `/dev/edr` (`src/edr-mgr/main.c`: `edr_open()`, `edr_devctl()`). Video 0:30.
+- **secpol:** a custom `edr { read export erase }` class checked on every request (`image/policy/amber.pol`, `check_perm()`); even root can't erase. Video 2:09–2:24.
+- **QTD + pathtrust (hardened image):** signed read-only `/system` with the pinned key; copied code can't run. Video 1:37, 1:58.
+- **Real time:** `SCHED_FIFO` 63, `mlockall`, pinned to the attacker's core (`plat_rt_setup()`). Video 0:19 (`pidin` shows `63f`).
+- **Power-Safe qnx6 filesystem:** `sync=mandatory` evidence disk (`edr_store_commit()`); 110 power cuts, 0 corrupt. Video 1:28–1:50 (live power cut, boot check PASS).
+- **SLM + slogger2:** start and restart each component; the tamper wall comes from `slog2info`. Video 1:58 (153 of 153 attempts denied).
