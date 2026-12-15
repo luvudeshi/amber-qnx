@@ -31,9 +31,9 @@ Read from luvudeshi/amber-qnx `main` on 2026-12-14 (README numbers strip, `docs/
 
 ## Tagline (200 characters max)
 
-> A vehicle crash recorder on QNX 8.0. Cut the power mid-write and the evidence still verifies. A rogue app on the same chip is denied by the OS.
+> A car's black box on QNX 8.0 that survives the crash it records: sealed on deadline, intact after 110 power cuts, locked against rogue apps, and explained by AI that cites every fact.
 
-(143 characters. Re-count after any edit.)
+(183 characters. Re-count after any edit.) Alternative (192): "Amber is a crash recorder on QNX 8.0. Pull the plug mid-crash and the record still verifies. A hacked infotainment app on the same chip can't touch it. AI explains each crash, citing the data."
 
 ---
 
