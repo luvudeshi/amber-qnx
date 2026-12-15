@@ -87,7 +87,7 @@ The recorder, resource manager, verifier and attacker are C, built with QNX SDP 
 - A counter stored outside the evidence disk, so deleting the newest record can't pass for a power cut.
 - The Part 563 data elements and format rules we haven't covered yet, and a physical power-cut rig on real aarch64 hardware.
 
-Honest limits: every value comes from a simulated car, the power-cut campaigns ran on the open image (the hardened image passed one live cut), and Amber has only run on x86_64 QEMU. Details: `docs/part563-mapping.md` and the README's limitations section.
+Honest limits: every value comes from a simulated car, the power-cut campaigns ran on the open image (the hardened image passed two live cuts, including the one in the video), and Amber has only run on x86_64 QEMU. Details: `docs/part563-mapping.md` and the README's limitations section.
 
 ## Built with
 
