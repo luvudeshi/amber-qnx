@@ -1,6 +1,6 @@
 # amber-demo: voice-over script
 
-Total 2:55.5 (175.5 s). 485 words of narration over 143 s of talking (about 203 words a minute).
+Total 2:56.2 (176.2 s). 489 words of narration over 145 s of talking (about 203 words a minute).
 Read each line inside its window. The video's silent version is `amber-demo-silent.mp4`.
 
 ## s01a  0:00.0 to 0:04.2
@@ -163,44 +163,44 @@ Read each line inside its window. The video's silent version is `amber-demo-sile
 
 > That's our own class in the QNX security policy: read, export, erase. The recorder drops its own rights at start. Root gets read and export, and only maintenance can erase.
 
-## s10a  2:20.9 to 2:28.5
+## s10a  2:20.9 to 2:29.2
 
 - On screen: Click full record; sheet: 'Signature and hash chain verified', facts, charts
 - Caption: Verified first, then the facts
-- Say from 2:21.0 to 2:27.4 (6.4 s, 20 words):
+- Say from 2:21.0 to 2:28.8 (7.8 s, 25 words):
 
-> Now the investigator's side. The signature and the hash chain are checked first. Then the facts: speed, braking, steering, seatbelt.
+> Now the investigator's side, on an earlier frontal crash. The signature and the hash chain are checked first. Then the facts: speed, braking, steering, seatbelt.
 
-## s10b  2:28.5 to 2:35.5
+## s10b  2:29.2 to 2:36.2
 
 - On screen: Reconstruction with F-tags, hover F2 (21.8)
 - Caption: Local AI, every sentence cited
-- Say from 2:28.6 to 2:35.2 (6.5 s, 21 words):
+- Say from 2:29.3 to 2:35.9 (6.5 s, 21 words):
 
 > Then a small AI model, running offline on the investigator's computer, explains what happened. Every sentence has to cite the record.
 
-## s10c  2:35.5 to 2:40.7
+## s10c  2:36.2 to 2:41.4
 
 - On screen: 'Removed by the checker (1)' with the struck sentence and its reason
-- Say from 2:35.7 to 2:38.7 (3.0 s, 13 words):
+- Say from 2:36.4 to 2:39.4 (3.0 s, 13 words):
 
 > And a checker strikes anything the data doesn't back up. Like this one.
 
-## s10d  2:40.7 to 2:45.7
+## s10d  2:41.4 to 2:46.4
 
 - On screen: Printable EDR report, Part 563 header, key pinned: Yes
 - Caption: A Part 563 report
-- Say from 2:40.9 to 2:44.1 (3.3 s, 12 words):
+- Say from 2:41.6 to 2:44.8 (3.3 s, 12 words):
 
 > It all prints as a Part 563 report for the case file.
 
-## s11  2:45.7 to 2:55.5
+## s11  2:46.4 to 2:56.2
 
 - On screen: End card
 - Caption: github.com/luvudeshi/amber-qnx
-- Say from 2:45.9 to 2:53.6 (7.7 s, 26 words):
+- Say from 2:46.6 to 2:54.5 (7.9 s, 25 words):
 
-> Crash records end up as evidence. They have to be right, even when the power dies, and that takes a real-time foundation. That's Amber, on QNX.
+> Crash records end up as evidence, for investigators, courts and insurers. They have to be right, even when the power dies. That's Amber, on QNX.
 
 ## Read-through
 
@@ -244,12 +244,12 @@ Read each line inside its window. The video's silent version is `amber-demo-sile
 
 **2:10.8** That's our own class in the QNX security policy: read, export, erase. The recorder drops its own rights at start. Root gets read and export, and only maintenance can erase.
 
-**2:21.0** Now the investigator's side. The signature and the hash chain are checked first. Then the facts: speed, braking, steering, seatbelt.
+**2:21.0** Now the investigator's side, on an earlier frontal crash. The signature and the hash chain are checked first. Then the facts: speed, braking, steering, seatbelt.
 
-**2:28.6** Then a small AI model, running offline on the investigator's computer, explains what happened. Every sentence has to cite the record.
+**2:29.3** Then a small AI model, running offline on the investigator's computer, explains what happened. Every sentence has to cite the record.
 
-**2:35.7** And a checker strikes anything the data doesn't back up. Like this one.
+**2:36.4** And a checker strikes anything the data doesn't back up. Like this one.
 
-**2:40.9** It all prints as a Part 563 report for the case file.
+**2:41.6** It all prints as a Part 563 report for the case file.
 
-**2:45.9** Crash records end up as evidence. They have to be right, even when the power dies, and that takes a real-time foundation. That's Amber, on QNX.
+**2:46.6** Crash records end up as evidence, for investigators, courts and insurers. They have to be right, even when the power dies. That's Amber, on QNX.
